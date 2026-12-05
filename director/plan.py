@@ -289,6 +289,13 @@ class DirectorPlan:
     source_total_frames: int = 0
     export_max_frames: int = 0
     export_mode: str = "all"  # "all" | "segments"
+    # exportMode "selected": merge like "all", but only segments in the run selection
+    # (no cache / source passthrough filling the unselected ones).
+    export_selected_only: bool = False
+    # rv2v: source clip as a guide latent at frame 0 instead of <Video 1> (output.sourceAsGuide).
+    source_as_guide: bool = False
+    # With source_as_guide: True = clothes from the reference picture (the app), False = keep the video's.
+    swap_clothes: bool = True
     # Pixel-frame cache codec. "raw" = uint8 .pt; "ffv1" = lossless mkv.
     cache_frames_codec: str = "raw"
     run_indices: frozenset[int] | None = None  # None = run all segments
@@ -684,6 +691,11 @@ def _resolve_export_mode(output_block: dict) -> str:
     return "all"
 
 
+def _resolve_export_selected_only(output_block: dict) -> bool:
+    mode = str(output_block.get("exportMode") or output_block.get("export_mode") or "").lower()
+    return mode in ("selected", "selected_only")
+
+
 def _clip_segment_ranges(
     ranges: list[tuple[int, int, dict]], export_total: int
 ) -> list[tuple[int, int, dict]]:
@@ -1000,6 +1012,11 @@ def build_director_plan(
         source_total_frames=source_total or total,
         export_max_frames=export_max,
         export_mode=export_mode,
+        export_selected_only=_resolve_export_selected_only(output_block),
+        source_as_guide=bool(
+            output_block.get("sourceAsGuide") is True or output_block.get("source_as_guide") is True
+        ),
+        swap_clothes=output_block.get("swapClothes", output_block.get("swap_clothes", True)) is not False,
         run_indices=_parse_run_selection(timeline, len(segments)),
         continuity_enabled=continuity_enabled,
         continuity_overlap_frames=continuity_overlap,

@@ -752,6 +752,54 @@ def build_director_audio_outputs(
             )
         return outputs, source_fallback
 
+    if (
+        getattr(plan, "export_selected_only", False)
+        and getattr(plan, "run_indices", None) is not None
+        and len(images_out) == 1
+    ):
+        # 「只导出选中段」: the merged clip is only the selected segments, so the
+        # soundtrack is each selected segment's own source range, back to back.
+        parts: list[dict[str, Any]] = []
+        for idx in sorted(int(i) for i in plan.run_indices):
+            if not 0 <= idx < len(plan.segments):
+                continue
+            seg = plan.segments[idx]
+            extracted = extract_timeline_audio(
+                timeline, seg.start_frame, seg.end_frame, fps,
+                audio_cache=_execution_audio_cache(plan),
+            )
+            if mode == AUDIO_MODE_SOURCE:
+                extracted, origin = _original_pcm(plan, seg, extracted)
+                _remember_source_origin(seg, origin)
+            if mode == AUDIO_MODE_SOURCE and not _audio_has_samples(extracted):
+                source_fallback = "silent"
+            part = _coerce_audio_output(extracted, sample_rate=silent_sample_rate)
+            parts.append(
+                _pad_or_trim_audio_to_frames(
+                    part,
+                    frame_count=max(0, int(seg.end_frame) - int(seg.start_frame)),
+                    fps=fps,
+                    sample_rate=int(part.get("sample_rate") or silent_sample_rate),
+                )
+            )
+        if parts:
+            sr = max(int(p.get("sample_rate") or silent_sample_rate) for p in parts)
+            channels = max(int(p["waveform"].shape[1]) for p in parts)
+            waves = [
+                _align_audio_channels(
+                    _resample_waveform(p["waveform"], int(p.get("sample_rate") or sr), sr),
+                    channels,
+                )
+                for p in parts
+            ]
+            merged = {"waveform": torch.cat(waves, dim=-1), "sample_rate": sr}
+            n_frames = int(getattr(images_out[0], "shape", [0])[0] or 0)
+            if n_frames > 0:
+                merged = _pad_or_trim_audio_to_frames(
+                    merged, frame_count=n_frames, fps=fps, sample_rate=sr
+                )
+            return [merged], source_fallback
+
     end = max(0, int(output_frame_end if output_frame_end is not None else plan.total_frames))
     if images_out and hasattr(images_out[0], "shape"):
         end = max(end, int(images_out[0].shape[0]))

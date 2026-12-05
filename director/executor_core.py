@@ -896,6 +896,10 @@ def execute_director_plan_core(
         )
 
         positive_prompt = seg.prompt
+        from .rv2v_guide import is_rv2v_guide_segment
+
+        # rv2v + "Source as guide" switch: source clip goes in as a guide latent (see rv2v_guide).
+        rv2v_guide = is_rv2v_guide_segment(plan, seg)
 
         if seg.task_key in {"fl2v", "i2v"}:
             from .fl2v_timeline import reinforce_fl2v_prompt
@@ -933,9 +937,19 @@ def execute_director_plan_core(
                 seg.ref_audios, cache=getattr(plan, "audio_decode_cache", None),
             )
             positive_prompt = drop_unusable_audio_prompt_tags(positive_prompt, audio_idxs)
-            positive_prompt = reinforce_rv2v_prompt(
-                positive_prompt, ref_indices=ref_idxs, audio_indices=audio_idxs,
-            )
+            if rv2v_guide:
+                # Like the Character Swap app: a body_swap prompt is used as written,
+                # anything else gets the app's built-in prompt (no <Video 1> either way).
+                from .rv2v_guide import resolve_guide_prompt
+
+                positive_prompt, prompt_note = resolve_guide_prompt(
+                    positive_prompt, change_clothes=bool(getattr(plan, "swap_clothes", True)),
+                )
+                reports.append(f"Segment {ui_idx + 1}/{timeline_seg_total}: {prompt_note}")
+            else:
+                positive_prompt = reinforce_rv2v_prompt(
+                    positive_prompt, ref_indices=ref_idxs, audio_indices=audio_idxs,
+                )
 
         report_director_progress(
             progress_node_id, segment_index=progress_index, segment_total=seg_total,
@@ -947,6 +961,20 @@ def execute_director_plan_core(
         first_frame, last_frame, ref_images, ref_videos, ref_audios, ref_video_audios = _build_minimax_inputs(
             plan, seg, clip_frames=clip_frames, ctx_w=ctx_w, ctx_h=ctx_h, prev_tail=None,
         )
+        if rv2v_guide:
+            # The source clip becomes the guide latent below, not a <Video 1> reference.
+            ref_videos = None
+            ref_video_audios = None
+            if ref_images:
+                from .rv2v_guide import prepare_guide_ref
+
+                prepared = {}
+                for key, tensor in ref_images.items():
+                    prepared[key], ref_note = prepare_guide_ref(tensor)
+                    reports.append(
+                        f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {ref_note}"
+                    )
+                ref_images = prepared
 
         # i2v with an explicit new start image = fresh anchor (skip motion context).
         # fl2v keeps last_frame when continuity is on; first_frame yields to context head.
@@ -955,6 +983,7 @@ def execute_director_plan_core(
         use_motion_context = (
             continuity_active
             and not i2v_new_anchor
+            and not rv2v_guide
             and (prev_av is not None or prev_tail is not None)
         )
         if skip_first_sample:
@@ -998,6 +1027,16 @@ def execute_director_plan_core(
         positive, sb_note = apply_semantic_bridge(positive, plan, task_key=seg.task_key)
         if sb_note:
             log.info("MiniMax H3 Director: %s", sb_note)
+
+        if rv2v_guide:
+            from .rv2v_guide import apply_source_guide
+
+            positive, guide_n = apply_source_guide(positive, latent, vae, clip_frames)
+            reports.append(
+                f"Segment {ui_idx + 1}/{timeline_seg_total}: rv2v source as guide "
+                f"— source anchored as guide latent, {guide_n} frames; "
+                "segment continuity skipped"
+            )
 
         trim_frames = 0
         after_shift = None
@@ -1860,6 +1899,13 @@ def execute_director_plan_core(
             continue
 
         if plan.export_mode != "all":
+            continue
+
+        if getattr(plan, "export_selected_only", False):
+            reports.append(
+                f"Segment {seg.index + 1}/{len(all_segments)}: left out "
+                "(outside run selection; export = selected only)"
+            )
             continue
 
         # Prefer exact cache; pipeline-stale disk render is ok. A different

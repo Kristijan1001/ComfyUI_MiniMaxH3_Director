@@ -1110,6 +1110,8 @@ const STYLES = `
 .bd-remake-task{display:inline-flex;align-items:stretch;gap:0;height:29px;margin:0;padding:0 0 0 8px;border:1px solid #2f5a40;border-radius:4px;background:#1a2a22;color:#ddd;font-size:11px;user-select:none;white-space:nowrap;box-sizing:border-box}
 .bd-remake-task.hidden{display:none!important}
 .bd-remake-task>label{display:inline-flex;align-items:center;gap:4px;margin:0;padding-right:8px;cursor:pointer}
+.bd-remake-task>label.hidden{display:none!important}
+.bd-remake-task>label+label{padding-left:8px;border-left:1px solid rgba(79,255,143,.4)}
 .bd-remake-task input{margin:0;width:13px;height:13px;accent-color:#4fff8f}
 .bd-remake-task [data-r="remake-mode"]{height:100%;margin:0;padding:0 6px;border:none;border-left:1px solid rgba(79,255,143,.4);border-radius:0 3px 3px 0;background:transparent;color:#d7ffe6;font-size:11px;cursor:pointer}
 .bd-remake-task [data-r="remake-mode"].hidden{display:none!important}
@@ -2133,6 +2135,8 @@ function parseTimeline(raw, totalFrames, fps) {
             continuityKeepTail: data.output?.continuityKeepTail ?? data.output?.continuity_keep_tail,
             remakeEnabled: data.output?.remakeEnabled === true || data.output?.remake_enabled === true,
             remakeMode: (data.output?.remakeMode ?? data.output?.remake_mode) === "swap" ? "swap" : "edit",
+            sourceAsGuide: data.output?.sourceAsGuide === true || data.output?.source_as_guide === true,
+            swapClothes: (data.output?.swapClothes ?? data.output?.swap_clothes) !== false,
         });
         if (data.output.remakeEnabled && (remakeAudioRestore === "generate" || remakeAudioRestore === "source" || remakeAudioRestore === "mute")) {
             data.output._remakeAudioRestore = normalizeAudioMode(remakeAudioRestore);
@@ -2992,6 +2996,16 @@ class MiniMaxH3DirectorEditor {
                             <option value="swap" data-i18n="output.remake.swap">换人</option>
                         </select>
                     </span>
+                    <span class="bd-remake-task hidden" data-r="guide-task">
+                        <label data-i18n-title="tooltip.sourceAsGuide">
+                            <input type="checkbox" data-r="guide-enabled">
+                            <span data-i18n="output.sourceAsGuide.label">原片作引导</span>
+                        </label>
+                        <label class="hidden" data-r="guide-clothes-wrap" data-i18n-title="tooltip.swapClothes">
+                            <input type="checkbox" data-r="guide-clothes">
+                            <span data-i18n="output.swapClothes.label">换衣服</span>
+                        </label>
+                    </span>
                     <span class="bd-video-tag" data-r="video-name" data-i18n="toolbar.noVideo">未上传视频</span>
                 </div>
                 <div class="bd-right">
@@ -3124,6 +3138,7 @@ class MiniMaxH3DirectorEditor {
             <select class="bd-select" data-r="out-export-mode" data-i18n-title="tooltip.exportMode">
                 <option value="all" data-i18n="output.exportMode.all">全部导出</option>
                 <option value="segments" data-i18n="output.exportMode.segments">分段导出</option>
+                <option value="selected" data-i18n="output.exportMode.selected">只导出选中段</option>
             </select>
             <span class="hidden" data-r="out-max-frames-wrap" hidden aria-hidden="true">
                 <label data-i18n="output.maxFrames">最大帧数</label>
@@ -3473,6 +3488,10 @@ class MiniMaxH3DirectorEditor {
         this.btnVideoAppend = this.root.querySelector('[data-a="video-append"]');
         this.equalPop = this.root.querySelector('[data-r="equal-pop"]');
         this.remakeTask = this.root.querySelector('[data-r="remake-task"]');
+        this.guideTask = this.root.querySelector('[data-r="guide-task"]');
+        this.guideEnabledCb = this.root.querySelector('[data-r="guide-enabled"]');
+        this.guideClothesWrap = this.root.querySelector('[data-r="guide-clothes-wrap"]');
+        this.guideClothesCb = this.root.querySelector('[data-r="guide-clothes"]');
         this.outHint = this.root.querySelector('[data-r="out-hint"]');
         this.outMode = this.root.querySelector('[data-r="out-mode"]');
         this.outAspect = this.root.querySelector('[data-r="out-aspect"]');
@@ -3858,6 +3877,15 @@ class MiniMaxH3DirectorEditor {
         }
         if (this.remakeMode) {
             this.remakeMode.onchange = () => this.onOutputField("remakeMode", this.remakeMode.value);
+        }
+        if (this.guideEnabledCb) {
+            this.guideEnabledCb.onchange = () => {
+                this.onOutputField("sourceAsGuide", !!this.guideEnabledCb.checked);
+                this.syncRemakeChrome?.();
+            };
+        }
+        if (this.guideClothesCb) {
+            this.guideClothesCb.onchange = () => this.onOutputField("swapClothes", !!this.guideClothesCb.checked);
         }
         if (this.exportSourceImagesCb) {
             this.exportSourceImagesCb.onchange = () => {
@@ -6707,7 +6735,9 @@ class MiniMaxH3DirectorEditor {
         if (this.outW) this.outW.value = String(out.width ?? 864);
         if (this.outH) this.outH.value = String(out.height ?? 480);
         if (this.outMaxFrames) this.outMaxFrames.value = String(out.maxExportFrames ?? 0);
-        if (this.outExportMode) this.outExportMode.value = out.exportMode === "segments" ? "segments" : "all";
+        if (this.outExportMode) {
+            this.outExportMode.value = ["segments", "selected"].includes(out.exportMode) ? out.exportMode : "all";
+        }
         if (this.outAudioMode) {
             const am = normalizeAudioMode(out.audioMode);
             this.outAudioMode.value = am;
@@ -7049,6 +7079,12 @@ class MiniMaxH3DirectorEditor {
         if (this.remakeMode) {
             this.remakeMode.value = this.timeline?.output?.remakeMode === "swap" ? "swap" : "edit";
         }
+        // rv2v only: source clip as a guide latent (character swap) instead of <Video 1>.
+        this.guideTask?.classList.toggle("hidden", taskKey !== "rv2v");
+        if (this.guideEnabledCb) this.guideEnabledCb.checked = !!this.timeline?.output?.sourceAsGuide;
+        // "Change clothes" only matters with Source as guide on; default on (like the app).
+        this.guideClothesWrap?.classList.toggle("hidden", !this.timeline?.output?.sourceAsGuide);
+        if (this.guideClothesCb) this.guideClothesCb.checked = this.timeline?.output?.swapClothes !== false;
     }
 
     onOutputField(key, value) {
@@ -7110,13 +7146,17 @@ class MiniMaxH3DirectorEditor {
             const n = parseInt(value, 10);
             this.timeline.output.maxExportFrames = Number.isFinite(n) && n > 0 ? n : 0;
         } else if (key === "exportMode") {
-            this.timeline.output.exportMode = value === "segments" ? "segments" : "all";
+            this.timeline.output.exportMode = ["segments", "selected"].includes(value) ? value : "all";
         } else if (key === "audioMode") {
             this.timeline.output.audioMode = normalizeAudioMode(value);
         } else if (key === "remakeEnabled") {
             this.timeline.output.remakeEnabled = !!value;
         } else if (key === "remakeMode") {
             this.timeline.output.remakeMode = value === "swap" ? "swap" : "edit";
+        } else if (key === "sourceAsGuide") {
+            this.timeline.output.sourceAsGuide = !!value;
+        } else if (key === "swapClothes") {
+            this.timeline.output.swapClothes = !!value;
         } else if (key === "continuityEnabled") {
             this.timeline.output.continuityEnabled = !!value;
         } else if (key === "continuityOverlapFrames") {
