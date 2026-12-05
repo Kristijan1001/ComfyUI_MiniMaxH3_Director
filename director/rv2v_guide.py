@@ -103,22 +103,67 @@ APP_SWAP_PROMPT = (
 )
 
 
-# "Change clothes" off: the same prompt with every clothing-from-<Picture 1> phrase turned
-# into clothing-from-the-guide-video, so the swap keeps the source video's outfit.
+# "Change clothes" off: the swap LoRA copies the outfit of the picture it is given, so the
+# Director adds a frame of the guide video's person (cut out on grey) as an extra reference,
+# <Picture 2> after one character picture (renumbered when there are more), and this prompt
+# dresses <Subject 1> in that outfit while taking identity only from <Picture 1>.
 KEEP_CLOTHES_PROMPT = (
     "body_swap: subject_definitions: <Subject 1> is the character shown in <Picture 1>, whose identity, face, "
-    "head, hair or fur, skin, body shape and proportions define the character in the target video. "
-    "The guide video provides the scene and the performance: its background, environment, lighting, camera, "
-    "framing, clothing, body pose, hand and arm movement, head rotation, gaze direction, lip movement and facial "
-    "expression, frame by frame; only the main subject of the guide video is replaced: its face, hair and body "
-    "become <Subject 1>, and the clothing stays exactly as in the guide video.  summary: [video generation + "
-    "reference] Replace the guide subject with <Subject 1>, keeping the scene, camera, clothing and the complete "
-    "motion and performance of the guide video.  detailed_description: [Shot 1] <Subject 1> takes the exact place "
-    "of the guide subject and moves with the same timing, body pose, gestures, head motion, gaze, speech and "
-    "facial expressions, while keeping the complete identity from <Picture 1>: facial structure, hair or fur, skin "
-    "and body shape stay stable in every frame. The clothing, background, lighting, colors and camera of the guide "
-    "video are preserved. Prevent identity drift, texture crawling and flicker."
+    "head, hair or fur, skin, body shape and proportions define the character in the target video. <Subject 1> "
+    "wears exactly the clothing shown in <Picture 2>, which is the outfit of the person in the guide video; only "
+    "the clothing is taken from <Picture 2>, never the face, hair or identity. The guide video provides the scene "
+    "and the performance: its background, environment, lighting, camera, framing, body pose, hand and arm "
+    "movement, head rotation, gaze direction, lip movement and facial expression, frame by frame; only the main "
+    "subject of the guide video is replaced: its face, hair and body become <Subject 1>, dressed in the clothing "
+    "from <Picture 2>.  summary: [video generation + reference] Replace the guide subject with <Subject 1> "
+    "wearing the clothing from <Picture 2>, keeping the scene, camera and the complete motion and performance of "
+    "the guide video.  detailed_description: [Shot 1] <Subject 1> takes the exact place of the guide subject and "
+    "moves with the same timing, body pose, gestures, head motion, gaze, speech and facial expressions, while "
+    "keeping the complete identity from <Picture 1>: facial structure, hair or fur, skin and body shape stay "
+    "stable in every frame, and the clothing matches <Picture 2> in every frame. The background, lighting, colors "
+    "and camera of the guide video are preserved. Prevent identity drift, clothing changes, texture crawling and "
+    "flicker."
 )
+OUTFIT_PICTURE_TAG = "<Picture 2>"
+
+
+FACE_DETECTOR = "face_yolov8m.pt"  # same detector FaceRefine uses (models/ultralytics/bbox)
+
+
+def _blank_faces(img):
+    """Grey out every detected face (plus hair above and chin below) in [1,H,W,3], so the
+    outfit picture carries clothing only and no identity. Returns (image, note)."""
+    try:
+        from .face_refine.track import _to_bgr_u8, load_detector
+
+        detector = load_detector(FACE_DETECTOR)
+    except Exception as exc:  # missing ultralytics or model file
+        log.warning("rv2v guide mode: face detector unavailable (%s); outfit picture keeps the face.", exc)
+        return img, "face NOT removed (face detector unavailable)"
+    res = detector.predict(_to_bgr_u8(img[0]), conf=0.3, verbose=False)[0]
+    boxes = res.boxes.xyxy.tolist() if len(res.boxes) else []
+    if not boxes:
+        return img, "no face found to remove"
+    out = img.clone()
+    h, w = int(img.shape[1]), int(img.shape[2])
+    for x0, y0, x1, y1 in boxes:
+        bw, bh = x1 - x0, y1 - y0
+        xa, xb = max(0, int(x0 - 0.3 * bw)), min(w, int(x1 + 0.3 * bw))
+        ya, yb = max(0, int(y0 - 0.7 * bh)), min(h, int(y1 + 0.2 * bh))
+        out[:, ya:yb, xa:xb, :] = REF_GREY
+    return out, f"face removed ({len(boxes)})"
+
+
+def outfit_reference_from_clip(frames):
+    """Middle frame of the segment's source clip, person cut out on grey (like the character
+    picture) and the face greyed out, used as the outfit reference when Change clothes is
+    off. Returns (image, note)."""
+    if frames is None or int(frames.shape[0]) <= 0:
+        return None, "no source frame for the outfit picture"
+    mid = int(frames.shape[0]) // 2
+    img, note = prepare_guide_ref(frames[mid:mid + 1], cutout=True)
+    img, face_note = _blank_faces(img)
+    return img, f"outfit picture from source frame {mid}: {note}, {face_note}"
 
 # Official MiniMax H3 Head Swap LoRA prompt (minimax_h3_head_swap_v1.0_r32), copied from the
 # author's workflow. It keeps the literal <Video 1> text: unlike body_swap, this LoRA was trained

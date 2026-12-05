@@ -1115,6 +1115,26 @@ def execute_director_plan_core(
                         f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {ref_note}"
                     )
                 ref_images = prepared
+            # Character swap with "Change clothes" off: add the guide video person's outfit as
+            # the next picture, so the swap LoRA copies that outfit instead of <Picture 1>'s.
+            from .rv2v_guide import OUTFIT_PICTURE_TAG, is_head_swap_prompt, outfit_reference_from_clip
+
+            if (
+                not bool(getattr(plan, "swap_clothes", True))
+                and not is_head_swap_prompt(positive_prompt)
+                and OUTFIT_PICTURE_TAG in positive_prompt
+            ):
+                outfit, outfit_note = outfit_reference_from_clip(clip_frames)
+                if outfit is not None:
+                    ref_images = dict(ref_images or {})
+                    used = [int(k.rsplit("_", 1)[-1]) for k in ref_images if k.rsplit("_", 1)[-1].isdigit()]
+                    ref_images[f"ref_image_{(max(used) + 1) if used else 0}"] = outfit
+                    picture_n = len(ref_images)  # pictures are numbered in input order
+                    if picture_n != 2:
+                        positive_prompt = positive_prompt.replace(OUTFIT_PICTURE_TAG, f"<Picture {picture_n}>")
+                    reports.append(
+                        f"Segment {ui_idx + 1}/{timeline_seg_total}: <Picture {picture_n}> = {outfit_note}"
+                    )
 
         # i2v with an explicit new start image = fresh anchor (skip motion context).
         # fl2v keeps last_frame when continuity is on; first_frame yields to context head.
