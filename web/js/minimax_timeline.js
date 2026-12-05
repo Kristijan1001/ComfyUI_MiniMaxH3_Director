@@ -146,6 +146,10 @@ const RULER_MIN_MINOR_PX = 7;
 const STAGE_PREVIEW_H = 220;
 const LIVE_SAMPLE_PREVIEW_H = 320;
 const MIN_SEG = 4;
+// rv2v Source as guide: the Character Swap prompt the node puts in the prompt box
+// (same text as the Comfy Character Swap app; copied from director/rv2v_guide.py).
+const GUIDE_SWAP_PROMPT = "body_swap: subject_definitions: <Subject 1> is the character shown in <Picture 1>, whose identity, face, head, hair or fur, skin, body shape, proportions and clothing define the character in the target video. The guide video provides the scene and the performance: its background, environment, lighting, camera, framing, body pose, hand and arm movement, head rotation, gaze direction, lip movement and facial expression, frame by frame; only the main subject of the guide video is replaced: its face, hair, body and clothing become <Subject 1>.  summary: [video generation + reference] Replace the guide subject with <Subject 1>, keeping the scene, camera and the complete motion and performance of the guide video.  detailed_description: [Shot 1] <Subject 1> takes the exact place of the guide subject and moves with the same timing, body pose, gestures, head motion, gaze, speech and facial expressions, while keeping the complete identity from <Picture 1>: facial structure, hair or fur, skin, body shape and clothing stay stable in every frame. The background, lighting, colors and camera of the guide video are preserved. Prevent identity drift, clothing changes, texture crawling and flicker.";
+const GUIDE_KEEP_CLOTHES_PROMPT = "body_swap: subject_definitions: <Subject 1> is the character shown in <Picture 1>, whose identity, face, head, hair or fur, skin, body shape and proportions define the character in the target video. The guide video provides the scene and the performance: its background, environment, lighting, camera, framing, clothing, body pose, hand and arm movement, head rotation, gaze direction, lip movement and facial expression, frame by frame; only the main subject of the guide video is replaced: its face, hair and body become <Subject 1>, and the clothing stays exactly as in the guide video.  summary: [video generation + reference] Replace the guide subject with <Subject 1>, keeping the scene, camera, clothing and the complete motion and performance of the guide video.  detailed_description: [Shot 1] <Subject 1> takes the exact place of the guide subject and moves with the same timing, body pose, gestures, head motion, gaze, speech and facial expressions, while keeping the complete identity from <Picture 1>: facial structure, hair or fur, skin and body shape stay stable in every frame. The clothing, background, lighting, colors and camera of the guide video are preserved. Prevent identity drift, texture crawling and flicker.";
 const HANDLE_PX = 14;
 /** Canvas-drawn run-select checkbox (not a DOM control). */
 const RUN_CHECK_SIZE = 14;
@@ -3921,8 +3925,10 @@ class MiniMaxH3DirectorEditor {
         }
         if (this.guideEnabledCb) {
             this.guideEnabledCb.onchange = () => {
-                this.onOutputField("sourceAsGuide", !!this.guideEnabledCb.checked);
+                const on = !!this.guideEnabledCb.checked;
+                this.onOutputField("sourceAsGuide", on);
                 this.syncRemakeChrome?.();
+                if (on) this.syncGuideDefaultPrompt(this.timeline.output?.swapClothes !== false);
             };
         }
         if (this.guideClothesCb) {
@@ -6640,18 +6646,21 @@ class MiniMaxH3DirectorEditor {
         this.updateLiveSamplePanel();
     }
 
-    /** "Change clothes" toggled: if the global prompt is still the Character Swap default
-     * sentence, switch it to the matching clothing version. Custom text is left alone. */
+    /** Source as guide / Change clothes: the full Character Swap prompt lives visibly in the
+     * global prompt box (nothing hidden is added at run time). If the box is empty, the app's
+     * short default sentence, or either swap prompt, put in the version that matches
+     * Change clothes. Any other (custom) text is left alone. */
     syncGuideDefaultPrompt(changeClothes) {
-        const tags = (s) => String(s || "").replace(/\s+/g, " ").trim()
+        const norm = (s) => String(s || "").replace(/\s+/g, " ").trim()
             .replace(/@video\d+|<\s*video\s*\d+\s*>/gi, "<Video 1>")
             .replace(/@image(\d+)/gi, "<Picture $1>");
-        const change = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face, hair and clothing. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
-        const keep = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face and hair, and keep the clothing from <Video 1>. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
+        const shortChange = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face, hair and clothing. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
+        const shortKeep = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face and hair, and keep the clothing from <Video 1>. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
         const g = this.timeline.global || (this.timeline.global = {});
-        const cur = tags(g.prompt);
-        if (cur !== tags(change) && cur !== tags(keep)) return;
-        const next = changeClothes ? change : keep;
+        const cur = norm(g.prompt);
+        const known = [shortChange, shortKeep, GUIDE_SWAP_PROMPT, GUIDE_KEEP_CLOTHES_PROMPT].map(norm);
+        if (cur && !known.includes(cur)) return;
+        const next = changeClothes ? GUIDE_SWAP_PROMPT : GUIDE_KEEP_CLOTHES_PROMPT;
         if (g.prompt === next) return;
         g.prompt = next;
         if (this.globalPromptWidget) this.globalPromptWidget.value = next;

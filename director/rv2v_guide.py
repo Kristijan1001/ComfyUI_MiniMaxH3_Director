@@ -141,20 +141,15 @@ def _app_tags(text: str) -> str:
 
 
 def resolve_guide_prompt(prompt: str | None, change_clothes: bool = True) -> tuple[str, str]:
-    """Same as the Character Swap app: built-in prompt, then your own text appended with
-    the tags rewritten. The untouched default text and an empty prompt add nothing.
-    ``change_clothes`` False swaps in the keep-the-video's-clothes version of the built-in prompt.
-    A prompt that starts with "body_swap:" is used exactly as written."""
+    """No hidden prompt: the prompt box is sent as written. Only the tags are rewritten,
+    because in guide mode there is no <Video 1> input: @videoN / <Video N> become
+    "the guide video" and @imageN becomes <Picture N>. The node fills the box with the
+    full swap prompt (APP_SWAP_PROMPT / KEEP_CLOTHES_PROMPT) when Source as guide is
+    ticked, and "Change clothes" switches that visible text. ``change_clothes`` is kept
+    for the call signature only."""
+    del change_clothes
     text = (prompt or "").strip()
-    if text.lower().startswith("body_swap:"):
-        return text, "prompt: your body_swap prompt, as written"
-    base = APP_SWAP_PROMPT if change_clothes else KEEP_CLOTHES_PROMPT
-    clothes = "clothes from the picture" if change_clothes else "clothes kept from the video"
-    # The default sentence (either clothing version, @ or <> tags) counts as default.
-    norm = _app_tags(" ".join(text.split()))
-    if not text or norm in (_app_tags(APP_DEFAULT_TEXT), _app_tags(KEEP_CLOTHES_DEFAULT_TEXT)):
-        return base, f"prompt: built-in Character Swap prompt ({clothes})"
-    return f"{base} {_app_tags(text)}", f"prompt: built-in Character Swap prompt ({clothes}) + your text"
+    return _app_tags(text), "prompt: as written in the prompt box (tags converted for guide mode)"
 
 
 def is_rv2v_guide_segment(plan, seg) -> bool:
