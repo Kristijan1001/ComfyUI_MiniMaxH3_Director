@@ -1117,14 +1117,15 @@ def execute_director_plan_core(
                 ref_images = prepared
             # Character swap with "Change clothes" off: add the guide video person's outfit as
             # the next picture, so the swap LoRA copies that outfit instead of <Picture 1>'s.
-            from .rv2v_guide import OUTFIT_PICTURE_TAG, is_head_swap_prompt, outfit_reference_from_clip
+            from .rv2v_guide import OUTFIT_PICTURE_TAG, is_head_swap_prompt, outfit_reference_for_plan
 
             if (
                 not bool(getattr(plan, "swap_clothes", True))
                 and not is_head_swap_prompt(positive_prompt)
                 and OUTFIT_PICTURE_TAG in positive_prompt
             ):
-                outfit, outfit_note = outfit_reference_from_clip(clip_frames)
+                # One outfit picture for the whole run (segment 1), same for every segment.
+                outfit, outfit_note = outfit_reference_for_plan(plan, fallback_frames=clip_frames)
                 if outfit is not None:
                     ref_images = dict(ref_images or {})
                     used = [int(k.rsplit("_", 1)[-1]) for k in ref_images if k.rsplit("_", 1)[-1].isdigit()]

@@ -154,6 +154,42 @@ def _blank_faces(img):
     return out, f"face removed ({len(boxes)})"
 
 
+def outfit_reference_for_plan(plan, fallback_frames=None):
+    """One outfit picture for the whole run: the middle frame of the first timeline segment
+    (even when only later segments run), so every segment gets the same outfit. Built once
+    per run and cached on the plan. Falls back to ``fallback_frames`` if that frame can't be read."""
+    cached = getattr(plan, "_outfit_reference", None)
+    if cached is not None:
+        return cached
+    frames = None
+    note_where = ""
+    try:
+        from ..lib.video_io import load_timeline_segment
+
+        segs = sorted(getattr(plan, "segments", None) or [], key=lambda s: int(s.start_frame))
+        if segs:
+            first = segs[0]
+            mid = int(first.start_frame) + max(0, (int(first.end_frame) - int(first.start_frame)) // 2)
+            frames = load_timeline_segment(plan.raw, mid, mid + 1)
+            note_where = f"timeline frame {mid} (middle of segment 1)"
+    except Exception as exc:  # unreadable source: use this segment's own clip
+        log.warning("rv2v guide mode: could not read segment 1 for the outfit picture (%s).", exc)
+        frames = None
+    if frames is None or int(getattr(frames, "shape", [0])[0]) <= 0:
+        frames = fallback_frames
+        note_where = "this segment (segment 1 unreadable)"
+    img, note = outfit_reference_from_clip(frames)
+    if img is not None and note_where:
+        note = note.split(": ", 1)[-1]
+        note = f"outfit picture from {note_where}: {note}"
+    result = (img, note)
+    try:
+        plan._outfit_reference = result
+    except Exception:
+        pass
+    return result
+
+
 def outfit_reference_from_clip(frames):
     """Middle frame of the segment's source clip, person cut out on grey (like the character
     picture) and the face greyed out, used as the outfit reference when Change clothes is
