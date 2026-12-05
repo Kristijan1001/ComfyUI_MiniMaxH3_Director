@@ -3916,7 +3916,11 @@ class MiniMaxH3DirectorEditor {
             };
         }
         if (this.guideClothesCb) {
-            this.guideClothesCb.onchange = () => this.onOutputField("swapClothes", !!this.guideClothesCb.checked);
+            this.guideClothesCb.onchange = () => {
+                const on = !!this.guideClothesCb.checked;
+                this.onOutputField("swapClothes", on);
+                this.syncGuideDefaultPrompt(on);
+            };
         }
         if (this.exportSourceImagesCb) {
             this.exportSourceImagesCb.onchange = () => {
@@ -6596,6 +6600,28 @@ class MiniMaxH3DirectorEditor {
             if (taskUsesReferenceVideo(this.getTaskKey())) this.renderRefVideoSlot();
         }
         this.updateLiveSamplePanel();
+    }
+
+    /** "Change clothes" toggled: if the global prompt is still the Character Swap default
+     * sentence, switch it to the matching clothing version. Custom text is left alone. */
+    syncGuideDefaultPrompt(changeClothes) {
+        const tags = (s) => String(s || "").replace(/\s+/g, " ").trim()
+            .replace(/@video\d+|<\s*video\s*\d+\s*>/gi, "<Video 1>")
+            .replace(/@image(\d+)/gi, "<Picture $1>");
+        const change = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face, hair and clothing. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
+        const keep = "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face and hair, and keep the clothing from <Video 1>. Follow the source performance's pose, gaze, expression and movement. Preserve the scene, the camera and the background.";
+        const g = this.timeline.global || (this.timeline.global = {});
+        const cur = tags(g.prompt);
+        if (cur !== tags(change) && cur !== tags(keep)) return;
+        const next = changeClothes ? change : keep;
+        if (g.prompt === next) return;
+        g.prompt = next;
+        if (this.globalPromptWidget) this.globalPromptWidget.value = next;
+        if (this.globalPrompt) {
+            this.globalPrompt.value = next;
+            this.globalPrompt.__bdTokenApi?.hydrateFromValue?.(next);
+        }
+        this.commit(true);
     }
 
     /** Global mode on the video timeline: the backend samples every segment with

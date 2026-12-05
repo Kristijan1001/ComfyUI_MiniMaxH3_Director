@@ -124,6 +124,14 @@ APP_DEFAULT_TEXT = (
 )
 
 
+# The default sentence the node shows while "Change clothes" is off (kept in sync by the UI).
+KEEP_CLOTHES_DEFAULT_TEXT = (
+    "Replace the person in <Video 1> with the character in <Picture 1>. Keep the reference character's face "
+    "and hair, and keep the clothing from <Video 1>. Follow the source performance's pose, gaze, expression "
+    "and movement. Preserve the scene, the camera and the background."
+)
+
+
 def _app_tags(text: str) -> str:
     """The app's tag rewrite: @videoN / <Video N> -> "the guide video", @imageN -> <Picture N>."""
     import re
@@ -142,8 +150,9 @@ def resolve_guide_prompt(prompt: str | None, change_clothes: bool = True) -> tup
         return text, "prompt: your body_swap prompt, as written"
     base = APP_SWAP_PROMPT if change_clothes else KEEP_CLOTHES_PROMPT
     clothes = "clothes from the picture" if change_clothes else "clothes kept from the video"
-    # The default sentence counts as default whether it uses @video1/@image1 or <Video 1>/<Picture 1>.
-    if not text or _app_tags(" ".join(text.split())) == _app_tags(APP_DEFAULT_TEXT):
+    # The default sentence (either clothing version, @ or <> tags) counts as default.
+    norm = _app_tags(" ".join(text.split()))
+    if not text or norm in (_app_tags(APP_DEFAULT_TEXT), _app_tags(KEEP_CLOTHES_DEFAULT_TEXT)):
         return base, f"prompt: built-in Character Swap prompt ({clothes})"
     return f"{base} {_app_tags(text)}", f"prompt: built-in Character Swap prompt ({clothes}) + your text"
 
