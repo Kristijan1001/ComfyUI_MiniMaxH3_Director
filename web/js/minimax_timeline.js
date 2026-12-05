@@ -2272,7 +2272,7 @@ class MiniMaxH3DirectorEditor {
         this.container = container;
         this.domWidget = domWidget;
         this.zoom = 1;
-        this.zoomEnabled = false;
+        this.zoomEnabled = true; // zoom is always available now (no toggle)
         this.selectedIndex = 0;
         /** @type {number|null} Selected editable split-point frame (logical). */
         this.selectedSplitFrame = null;
@@ -3036,8 +3036,10 @@ class MiniMaxH3DirectorEditor {
                 </div>
                 <div class="bd-right">
                     <div class="bd-tl-zoom" data-r="tl-zoom">
-                        <button type="button" class="bd-btn bd-btn-zoom" data-a="zoom-toggle" data-i18n="toolbar.timelineZoom" data-i18n-title="toolbar.timelineZoomTitle">放大</button>
-                        <input type="range" class="bd-tl-zoom-slider hidden" data-r="zoom" min="1" max="10" step="any" value="1" data-i18n-title="tooltip.timelineZoom">
+                        <button type="button" class="bd-btn bd-btn-zoom" data-a="zoom-out" data-i18n-title="tooltip.zoomOut">−</button>
+                        <input type="range" class="bd-tl-zoom-slider" data-r="zoom" min="0" max="1000" step="1" value="0" data-i18n-title="tooltip.timelineZoom">
+                        <button type="button" class="bd-btn bd-btn-zoom" data-a="zoom-in" data-i18n-title="tooltip.zoomIn">+</button>
+                        <button type="button" class="bd-btn bd-btn-zoom" data-a="zoom-toggle" data-i18n="toolbar.zoomFit" data-i18n-title="tooltip.zoomFit">适应</button>
                     </div>
                     <button type="button" class="bd-btn" data-a="pack-import" data-i18n="toolbar.importPack" data-i18n-title="tooltip.importPack">导入导演包</button>
                     <button type="button" class="bd-btn" data-a="pack-export" data-i18n="toolbar.exportPack" data-i18n-title="tooltip.exportPack">导出导演包</button>
@@ -3642,6 +3644,8 @@ class MiniMaxH3DirectorEditor {
         bind('[data-a="mode-segment"]', () => this.setEditMode("segment"));
         bind('[data-a="lang-toggle"]', () => toggleLocale());
         bind('[data-a="zoom-toggle"]', () => this.toggleTimelineZoom());
+        bind('[data-a="zoom-in"]', () => this.setTimelineZoom(this.getTimelineZoom() * 1.6));
+        bind('[data-a="zoom-out"]', () => this.setTimelineZoom(this.getTimelineZoom() / 1.6));
         bindPackActions(this);
         bind('[data-a="play"]', () => this.togglePlay());
         bind('[data-a="loop"]', () => this.toggleLoop());
@@ -3697,10 +3701,7 @@ class MiniMaxH3DirectorEditor {
             const zoomMin = () => Number(this.zoomSlider.min) || 1;
             const zoomMax = () => Number(this.zoomSlider.max) || 10;
             const applySliderZoom = () => {
-                if (!this.zoomEnabled) return;
-                this.zoom = clamp(+this.zoomSlider.value, zoomMin(), zoomMax());
-                this.applyZoomWidth();
-                this.scheduleRender();
+                this.setTimelineZoom(this._sliderToZoom(clamp(+this.zoomSlider.value, zoomMin(), zoomMax())));
             };
             const zoomFromClientX = (clientX) => {
                 const rect = this.zoomSlider.getBoundingClientRect();
@@ -3718,7 +3719,6 @@ class MiniMaxH3DirectorEditor {
                 e.preventDefault();
                 e.stopPropagation();
                 e.stopImmediatePropagation?.();
-                if (!this.zoomEnabled) return;
                 if (e.button != null && e.button !== 0) return;
                 this._zoomPointerId = e.pointerId;
                 try { this.zoomSlider.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -3748,12 +3748,22 @@ class MiniMaxH3DirectorEditor {
             this.zoomSlider.addEventListener("wheel", (e) => e.stopPropagation(), true);
         }
         this.viewport?.addEventListener("wheel", (e) => {
-            if (this.getTimelineZoom() <= 1) return;
-            e.stopPropagation();
-            if (e.deltaX === 0 && e.deltaY !== 0) {
+            if (e.ctrlKey || e.metaKey) {
+                // Ctrl+wheel: zoom the timeline around the mouse (not the ComfyUI canvas).
                 e.preventDefault();
-                this.viewport.scrollLeft += e.deltaY;
+                e.stopPropagation();
+                this.setTimelineZoom(this.getTimelineZoom() * Math.exp(-e.deltaY * 0.0015), e.clientX);
+                return;
             }
+            if (this.getTimelineZoom() <= 1) return;
+            // Zoomed: the wheel (or trackpad sideways swipe) moves the window left / right.
+            e.preventDefault();
+            e.stopPropagation();
+            const v = this._getViewRange();
+            if (!v) return;
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            const width = this.getLayoutWidth() || 1;
+            this.panTimeline((delta / width) * (v.end - v.start));
         }, { passive: false });
         if (this.runSelectAllCb) {
             this.runSelectAllCb.onchange = (e) => {
@@ -4112,14 +4122,42 @@ class MiniMaxH3DirectorEditor {
             ) {
                 return;
             }
+            const mod = e.ctrlKey || e.metaKey;
+            const eat = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); };
+            const key = (e.key || "").toLowerCase();
+            // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y: timeline cut undo/redo while hovering the Director
+            // (only eaten when there is something to undo, so graph undo still works otherwise).
+            if (mod && key === "z") {
+                if (e.shiftKey ? this.timelineRedo() : this.timelineUndo()) eat();
+                return;
+            }
+            if (mod && key === "y") {
+                if (this.timelineRedo()) eat();
+                return;
+            }
+            if (mod || e.altKey) return;
             if ((e.key === "Delete" || e.key === "Backspace") && this.timeline.segments.length >= 1) {
-                // Split points only delete via the toolbar button; Delete removes segments.
+                // Selected split point: Delete merges the two segments around it.
                 if (this.selectedSplitFrame != null) {
-                    e.preventDefault();
+                    this.deleteSelectedSplitPoint();
+                    eat();
                     return;
                 }
                 this.deleteSelectedSegment();
-                e.preventDefault();
+                eat();
+            } else if (key === "s" && !this.isFl2vMode()) {
+                // S: split at the playhead.
+                this.splitAtFrame(this.currentFrame);
+                eat();
+            } else if (e.key === "+" || e.key === "=") {
+                this.setTimelineZoom(this.getTimelineZoom() * 1.6);
+                eat();
+            } else if (e.key === "-" || e.key === "_") {
+                this.setTimelineZoom(this.getTimelineZoom() / 1.6);
+                eat();
+            } else if (e.key === "0") {
+                this.setTimelineZoom(1);
+                eat();
             } else if (e.code === "Space") {
                 this.togglePlay(); e.preventDefault();
             } else if (e.key === "ArrowLeft") {
@@ -7520,9 +7558,84 @@ class MiniMaxH3DirectorEditor {
         this.syncOutputToWidgets();
     }
 
+    // ── Timeline undo / redo (segment cuts only: split, merge, delete, drag) ──
+    // Snapshots are taken in commit() whenever the cut layout changes. Restoring
+    // keeps each segment's current prompt/refs/LoRAs (matched by id), so undoing a
+    // split never throws away text typed since. A change of total frames (crop,
+    // new video) clears the history. Video timeline only.
+    _timelineUndoSupported() {
+        return !this.isImageBatch() && !this.isFl2vMode() && !this.isGenMode();
+    }
+
+    _recordTimelineUndo() {
+        if (!this._timelineUndoSupported()) {
+            this._undoStack = [];
+            this._redoStack = [];
+            this._undoSig = null;
+            return;
+        }
+        const segs = this.timeline.segments || [];
+        const total = this.getTotalFrames();
+        const sig = JSON.stringify(segs.map((s) => [s.id, s.start, s.length]));
+        this._undoStack = this._undoStack || [];
+        this._redoStack = this._redoStack || [];
+        if (this._undoSig != null && !this._undoApplying) {
+            const prevIds = new Set((this._undoSegs || []).map((s) => s.id));
+            const related = segs.some((s) => prevIds.has(s.id));
+            if (total !== this._undoTotal || !related) {
+                // Different video / workflow loaded: start a fresh history.
+                this._undoStack = [];
+                this._redoStack = [];
+            } else if (sig !== this._undoSig) {
+                this._undoStack.push(this._undoSegs);
+                if (this._undoStack.length > 60) this._undoStack.shift();
+                this._redoStack = [];
+            }
+        }
+        this._undoSig = sig;
+        this._undoTotal = total;
+        this._undoSegs = JSON.parse(JSON.stringify(segs));
+    }
+
+    _restoreTimelineCuts(snapshot) {
+        const current = new Map((this.timeline.segments || []).map((s) => [s.id, s]));
+        const segs = snapshot.map((s) => {
+            const live = current.get(s.id);
+            return live
+                ? { ...live, start: s.start, length: s.length, ...(s.frameCount != null ? { frameCount: s.frameCount } : {}) }
+                : JSON.parse(JSON.stringify(s));
+        });
+        this._undoApplying = true;
+        try {
+            this.timeline.segments = segs;
+            this.selectedSplitFrame = null;
+            this.selectedIndex = clamp(this.selectedIndex, 0, Math.max(0, segs.length - 1));
+            this.commit();
+            this.updateSplitPointUI?.();
+            this.updateSelectionUI?.();
+        } finally {
+            this._undoApplying = false;
+        }
+    }
+
+    timelineUndo() {
+        if (!this._timelineUndoSupported() || !this._undoStack?.length) return false;
+        this._redoStack.push(JSON.parse(JSON.stringify(this.timeline.segments || [])));
+        this._restoreTimelineCuts(this._undoStack.pop());
+        return true;
+    }
+
+    timelineRedo() {
+        if (!this._timelineUndoSupported() || !this._redoStack?.length) return false;
+        this._undoStack.push(JSON.parse(JSON.stringify(this.timeline.segments || [])));
+        this._restoreTimelineCuts(this._redoStack.pop());
+        return true;
+    }
+
     commit(skipRender = false, { syncTimeline = true } = {}) {
         this.syncFromWidgets();
         this.normalizeSegments();
+        this._recordTimelineUndo();
         if (this.isRunSelectEnabled()) this.normalizeRunSelection();
         this.updateRunSelectUI();
         this.updateSegmentContinuityUI();
@@ -9329,56 +9442,136 @@ class MiniMaxH3DirectorEditor {
         this.scheduleSettleRender();
     }
 
+    // ── Zoom = visible frame window (see _getViewRange) ─────────────────────
+    // Always available: −/+ buttons, log slider, Fit, + / − / 0 keys,
+    // Ctrl+wheel at the mouse, wheel pans while zoomed, double-click a segment
+    // to zoom to it. Deepest zoom shows about half a second.
+    _maxTimelineZoom() {
+        const total = this.getTotalFrames();
+        const minView = Math.max(12, Math.round(this.getFrameRate() / 2));
+        return Math.max(1, total / minView);
+    }
+
     getTimelineZoom() {
-        return this.zoomEnabled ? Math.max(1, Number(this.zoom) || 1) : 1;
+        const v = this._getViewRange();
+        return v ? this.getTotalFrames() / (v.end - v.start) : 1;
+    }
+
+    _zoomToSlider(z) {
+        const zMax = this._maxTimelineZoom();
+        return zMax <= 1 ? 0 : Math.round((Math.log(Math.max(1, z)) / Math.log(zMax)) * 1000);
+    }
+
+    _sliderToZoom(v) {
+        return Math.pow(this._maxTimelineZoom(), clamp(Number(v) || 0, 0, 1000) / 1000);
     }
 
     syncTimelineZoomUI() {
-        this.zoomToggleBtn?.classList.toggle("active", !!this.zoomEnabled);
-        this.zoomSlider?.classList.toggle("hidden", !this.zoomEnabled);
-        if (this.zoomSlider && this.zoomEnabled) this.zoomSlider.value = String(this.zoom);
+        const z = this.getTimelineZoom();
+        this.zoomToggleBtn?.classList.toggle("active", z > 1);
+        if (this.zoomSlider) {
+            this.zoomSlider.classList.remove("hidden");
+            this.zoomSlider.min = "0";
+            this.zoomSlider.max = "1000";
+            this.zoomSlider.step = "1";
+            if (document.activeElement !== this.zoomSlider) this.zoomSlider.value = String(this._zoomToSlider(z));
+        }
     }
 
+    /** The old toggle button is now "Fit": back to the whole timeline. */
     toggleTimelineZoom() {
-        this.zoomEnabled = !this.zoomEnabled;
+        this.setTimelineZoom(1);
+    }
+
+    /** Show frames [start, end) — e.g. a segment or a few seconds after a break. */
+    zoomToRange(start, end, { pad = 0.06 } = {}) {
+        const total = this.getTotalFrames();
+        if (!(total > 0)) return;
+        let a = Math.max(0, Math.min(start, end));
+        let b = Math.min(total, Math.max(start, end));
+        const len = Math.max(1, b - a);
+        a = Math.max(0, a - len * pad);
+        b = Math.min(total, b + len * pad);
+        const minView = total / this._maxTimelineZoom();
+        if (b - a < minView) {
+            const mid = (a + b) / 2;
+            a = clamp(mid - minView / 2, 0, Math.max(0, total - minView));
+            b = Math.min(total, a + minView);
+        }
+        this._viewRange = (a <= 0 && b >= total) ? null : { start: a, end: b };
         this.syncTimelineZoomUI();
-        this.applyZoomWidth();
         this.scheduleRender();
     }
 
-    applyZoomWidth() {
-        if (!this.canvas) return;
-        const z = this.getTimelineZoom();
-        const vp = this.viewport;
-        if (z <= 1) {
-            this.canvas.style.width = "100%";
-            vp?.classList.remove("bd-zoomed");
-            if (vp) vp.scrollLeft = 0;
+    /** Set zoom, keeping the frame under ``anchorClientX`` (default: centre) in place. */
+    setTimelineZoom(z, anchorClientX = null) {
+        const total = this.getTotalFrames();
+        const next = clamp(Number(z) || 1, 1, this._maxTimelineZoom());
+        if (!(total > 0) || next <= 1.0001) {
+            this._viewRange = null;
+            this.syncTimelineZoomUI();
+            this.scheduleRender();
             return;
         }
-        const base = vp?.clientWidth || 960;
-        const nextW = Math.max(base, base * z);
-        const prevW = this.canvas.clientWidth || base;
-        const midRatio = prevW > 0 ? ((vp?.scrollLeft || 0) + (vp?.clientWidth || base) / 2) / prevW : 0.5;
-        this.canvas.style.width = `${nextW}px`;
-        vp?.classList.add("bd-zoomed");
-        if (vp) {
-            requestAnimationFrame(() => {
-                vp.scrollLeft = Math.max(0, midRatio * nextW - vp.clientWidth / 2);
-            });
-        }
+        const width = this.getLayoutWidth() || 1;
+        const rect = this.canvas?.getBoundingClientRect?.();
+        const ax = (anchorClientX == null || !rect?.width)
+            ? width / 2
+            : clamp(((anchorClientX - rect.left) / rect.width) * width, 0, width);
+        const anchorFrame = this.xToFrame(ax, width);
+        const len = total / next;
+        const start = clamp(anchorFrame - (ax / width) * len, 0, Math.max(0, total - len));
+        this._viewRange = { start, end: Math.min(total, start + len) };
+        this.syncTimelineZoomUI();
+        this.scheduleRender();
+    }
+
+    /** Move the zoomed window by ``frames`` (positive = later). */
+    panTimeline(frames) {
+        const v = this._getViewRange();
+        if (!v) return;
+        const total = this.getTotalFrames();
+        const len = v.end - v.start;
+        const start = clamp(v.start + frames, 0, Math.max(0, total - len));
+        this._viewRange = { start, end: start + len };
+        this.scheduleRender();
+    }
+
+    /** Zoom no longer stretches the canvas (see _viewRange); keep it at the node width. */
+    applyZoomWidth() {
+        if (!this.canvas) return;
+        this.canvas.style.width = "100%";
+        this.viewport?.classList.remove("bd-zoomed");
+        if (this.viewport) this.viewport.scrollLeft = 0;
+        this.syncTimelineZoomUI();
     }
 
     adjustZoom(delta) {
-        if (!this.zoomEnabled) return;
-        this.zoom = clamp(this.zoom + delta, 1, 10);
-        this.syncTimelineZoomUI();
-        this.applyZoomWidth();
-        this.scheduleRender();
+        this.setTimelineZoom(this.getTimelineZoom() * (delta > 0 ? 1.6 : 1 / 1.6));
     }
 
-    frameToX(frame, width) { return (frame / Math.max(1, this.getTotalFrames())) * width; }
-    xToFrame(x, width) { return clamp(Math.round((x / width) * this.getTotalFrames()), 0, this.getTotalFrames()); }
+    // Zoom = a visible frame window [start, end) mapped onto the full canvas width
+    // (null = whole timeline). Every draw / hit test goes through these two.
+    _getViewRange() {
+        const v = this._viewRange;
+        const total = this.getTotalFrames();
+        if (!v || !(total > 0) || this.isFl2vMode()) return null;
+        const start = clamp(Number(v.start) || 0, 0, total);
+        const end = clamp(Number(v.end) || total, start + 1, total);
+        if (start <= 0 && end >= total) return null;
+        return { start, end };
+    }
+    frameToX(frame, width) {
+        const v = this._getViewRange();
+        if (v) return ((frame - v.start) / (v.end - v.start)) * width;
+        return (frame / Math.max(1, this.getTotalFrames())) * width;
+    }
+    xToFrame(x, width) {
+        const total = this.getTotalFrames();
+        const v = this._getViewRange();
+        if (v) return clamp(Math.round(v.start + (x / Math.max(1, width)) * (v.end - v.start)), 0, total);
+        return clamp(Math.round((x / width) * total), 0, total);
+    }
 
     getLayoutWidth() {
         return this._drawWidth || this._measureDrawWidth();
@@ -9688,7 +9881,7 @@ class MiniMaxH3DirectorEditor {
         // Split markers: label band + full track height, before segment/edge hits.
         // (Previously label band returned null, so diamond clicks never registered.)
         if (y >= RULER_H && y <= trackBottom) {
-            const hitPad = Math.max(HANDLE_PX, 12);
+            const hitPad = Math.max(HANDLE_PX, 18); // wide grab area: split points are easy to hit
             let best = null;
             let bestDist = hitPad + 1;
             for (const frame of this.getEditableSplitFrames()) {
@@ -9785,8 +9978,8 @@ class MiniMaxH3DirectorEditor {
             this.toggleContinuityJoint(hit.rightIndex);
             this._drag = null;
         } else if (hit.type === "split") {
-            this.selectSplitFrame(hit.frame);
-            this._drag = null;
+            // Click = select (on mouse up); drag = move the cut (see onMouseMove).
+            this._drag = { kind: "split-pending", frame: hit.frame, x0: x };
         } else if (hit.type === "segment") {
             if (this.isFl2vMode() && hit.index !== this.selectedIndex) {
                 flushFl2vPromptDraft(this);
@@ -9842,6 +10035,24 @@ class MiniMaxH3DirectorEditor {
                 this.canvas.style.cursor = "grabbing";
             }
             return;
+        }
+
+        if (this._drag.kind === "split-pending") {
+            if (Math.abs(x - this._drag.x0) <= 4) return;
+            // Turn the split into a drag of the right-hand segment's left edge.
+            const idx = (this.timeline.segments || []).findIndex(
+                (s) => (parseInt(s.start, 10) || 0) === this._drag.frame,
+            );
+            if (idx <= 0) {
+                this._drag = null;
+                return;
+            }
+            this.selectedSplitFrame = null;
+            this.updateSplitPointUI?.();
+            this.selectedIndex = idx;
+            this._edgeSnapshot = JSON.parse(JSON.stringify(this.timeline.segments));
+            this._drag = { kind: "edge", index: idx, edge: "left" };
+            this.canvas.style.cursor = "ew-resize";
         }
 
         if (this._drag.kind === "playhead") {
@@ -10049,6 +10260,13 @@ class MiniMaxH3DirectorEditor {
     }
 
     onMouseUp() {
+        if (this._drag?.kind === "split-pending") {
+            // Released without moving: plain click selects / deselects the split point.
+            this.selectSplitFrame(this._drag.frame);
+            this._drag = null;
+            this.scheduleRender();
+            return;
+        }
         if (
             (this._drag?.kind === "edge" || this._drag?.kind === "fl2v-move")
             && this._previewSegments
@@ -11259,22 +11477,31 @@ class MiniMaxH3DirectorEditor {
         // v2v: ticks follow play length (frames / fps).
         const durationSec = this.getRulerDurationSec();
         const spanX = this.isFl2vMode() ? this.frameToX(fl2vSampleN, width) : width;
-        const pxPerSec = spanX / Math.max(durationSec, 0.001);
+        // Zoom window: ticks only for the visible seconds, spaced for the zoomed scale.
+        const viewR = this._getViewRange();
+        const secPerFrame = Math.max(durationSec, 0.001) / Math.max(1, total);
+        const visSecA = viewR ? viewR.start * secPerFrame : 0;
+        const visSecB = viewR ? viewR.end * secPerFrame : durationSec;
+        const pxPerSec = viewR
+            ? width / Math.max(visSecB - visSecA, 0.001)
+            : spanX / Math.max(durationSec, 0.001);
         const majorSec = pickRulerMajorStepSec(pxPerSec);
         const minorSec = pickRulerMinorStepSec(majorSec, pxPerSec);
-        const secToX = (s) => (s / Math.max(durationSec, 0.001)) * spanX;
+        const secToX = viewR
+            ? (s) => this.frameToX(s / secPerFrame, width)
+            : (s) => (s / Math.max(durationSec, 0.001)) * spanX;
         if (minorSec < majorSec) {
             this.ctx.fillStyle = "#5a5a5a";
-            const nMinor = Math.floor(durationSec / minorSec + 1e-9);
-            for (let i = 0; i <= nMinor; i++) {
+            const nMinor = Math.floor(visSecB / minorSec + 1e-9);
+            for (let i = Math.floor(visSecA / minorSec); i <= nMinor; i++) {
                 const s = i * minorSec;
                 if (s % majorSec === 0) continue;
                 this.ctx.fillRect(secToX(s), RULER_H - 4, 1, 4);
             }
         }
         this.ctx.fillStyle = "#aaa";
-        const nMajor = Math.floor(durationSec / majorSec + 1e-9);
-        for (let i = 0; i <= nMajor; i++) {
+        const nMajor = Math.floor(visSecB / majorSec + 1e-9);
+        for (let i = Math.floor(visSecA / majorSec); i <= nMajor; i++) {
             const s = i * majorSec;
             const x = secToX(s);
             this.ctx.fillRect(x, RULER_H - 7, 1, 7);
