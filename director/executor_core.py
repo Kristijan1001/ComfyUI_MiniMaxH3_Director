@@ -1104,11 +1104,13 @@ def execute_director_plan_core(
             ref_videos = None
             ref_video_audios = None
             if ref_images:
-                from .rv2v_guide import prepare_guide_ref
+                from .rv2v_guide import is_head_swap_prompt, prepare_guide_ref
 
+                # Head swap sends the head photo unchanged (official workflow); body swap cuts out.
+                cutout = not is_head_swap_prompt(positive_prompt)
                 prepared = {}
                 for key, tensor in ref_images.items():
-                    prepared[key], ref_note = prepare_guide_ref(tensor)
+                    prepared[key], ref_note = prepare_guide_ref(tensor, cutout=cutout)
                     reports.append(
                         f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {ref_note}"
                     )
