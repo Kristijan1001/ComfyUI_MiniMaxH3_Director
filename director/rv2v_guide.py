@@ -154,6 +154,31 @@ def _blank_faces(img):
     return out, f"face removed ({len(boxes)})"
 
 
+def crop_to_head(img):
+    """Keep-clothes mode: crop a character picture [1,H,W,3] to head and shoulders, so its own
+    outfit is not in any reference and the swap LoRA takes the clothing from the outfit
+    picture instead. Uses the largest detected face. Returns (image, note)."""
+    try:
+        from .face_refine.track import _to_bgr_u8, load_detector
+
+        detector = load_detector(FACE_DETECTOR)
+    except Exception as exc:
+        log.warning("rv2v guide mode: face detector unavailable (%s); character picture not cropped.", exc)
+        return img, "not cropped (face detector unavailable)"
+    res = detector.predict(_to_bgr_u8(img[0]), conf=0.3, verbose=False)[0]
+    boxes = res.boxes.xyxy.tolist() if len(res.boxes) else []
+    if not boxes:
+        return img, "not cropped (no face found)"
+    x0, y0, x1, y1 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    bw, bh = x1 - x0, y1 - y0
+    h, w = int(img.shape[1]), int(img.shape[2])
+    xa, xb = max(0, int(x0 - 0.9 * bw)), min(w, int(x1 + 0.9 * bw))
+    ya, yb = max(0, int(y0 - 0.8 * bh)), min(h, int(y1 + 0.45 * bh))  # stop at the neck: no clothing
+    if xb - xa < 32 or yb - ya < 32:
+        return img, "not cropped (face too small)"
+    return img[:, ya:yb, xa:xb, :].contiguous(), f"cropped to head and shoulders {xb - xa}x{yb - ya}"
+
+
 def outfit_reference_for_plan(plan, fallback_frames=None):
     """One outfit picture for the whole run: the middle frame of the first timeline segment
     (even when only later segments run), so every segment gets the same outfit. Built once

@@ -1117,13 +1117,21 @@ def execute_director_plan_core(
                 ref_images = prepared
             # Character swap with "Change clothes" off: add the guide video person's outfit as
             # the next picture, so the swap LoRA copies that outfit instead of <Picture 1>'s.
-            from .rv2v_guide import OUTFIT_PICTURE_TAG, is_head_swap_prompt, outfit_reference_for_plan
+            from .rv2v_guide import OUTFIT_PICTURE_TAG, crop_to_head, is_head_swap_prompt, outfit_reference_for_plan
 
             if (
                 not bool(getattr(plan, "swap_clothes", True))
                 and not is_head_swap_prompt(positive_prompt)
                 and OUTFIT_PICTURE_TAG in positive_prompt
             ):
+                # The swap LoRA copies the whole look of the character picture, clothes
+                # included, so crop each character picture to head and shoulders first.
+                if ref_images:
+                    cropped = {}
+                    for key, tensor in ref_images.items():
+                        cropped[key], crop_note = crop_to_head(tensor)
+                        reports.append(f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {crop_note}")
+                    ref_images = cropped
                 # One outfit picture for the whole run (segment 1), same for every segment.
                 outfit, outfit_note = outfit_reference_for_plan(plan, fallback_frames=clip_frames)
                 if outfit is not None:
