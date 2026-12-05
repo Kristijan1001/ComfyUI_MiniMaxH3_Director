@@ -3099,7 +3099,13 @@ class MiniMaxH3DirectorEditor {
         splitEditBar.setAttribute("data-r", "split-edit-bar");
         splitEditBar.innerHTML = `
             <span class="bd-split-edit-hint" data-r="split-edit-hint" data-i18n="split.selectedHint">已选中分割点</span>
-            <button type="button" class="bd-btn bd-btn-del-split" data-a="del-split" data-i18n="toolbar.deleteSplitPoint" data-i18n-title="tooltip.deleteSplitPoint">删除分割点</button>`;
+            <button type="button" class="bd-btn bd-btn-del-split" data-a="del-split" data-i18n="toolbar.deleteSplitPoint" data-i18n-title="tooltip.deleteSplitPoint">删除分割点</button>
+            <span class="bd-split-cut" data-i18n-title="tooltip.splitCut">
+                <span data-i18n="split.cutLabel">从这里切出</span>
+                <input type="number" class="bd-num" data-r="split-cut-sec" min="0.5" step="0.5" value="5" style="width:56px">
+                <span data-i18n="split.cutUnit">秒</span>
+                <button type="button" class="bd-btn" data-a="split-cut" data-i18n="split.cutApply" data-i18n-title="tooltip.splitCut">切出并只运行这段</button>
+            </span>`;
         this.mainBody.appendChild(splitEditBar);
         this.splitEditBarEl = splitEditBar;
         this.splitEditHintEl = splitEditBar.querySelector('[data-r="split-edit-hint"]');
@@ -3638,6 +3644,11 @@ class MiniMaxH3DirectorEditor {
         document.addEventListener("click", onDocPointer);
         bind('[data-a="smart-split"]', () => { void this.smartSplit(); });
         bind('[data-a="del-split"]', () => this.deleteSelectedSplitPoint());
+        bind('[data-a="split-cut"]', () => {
+            const sec = Number(this.root.querySelector('[data-r="split-cut-sec"]')?.value) || 5;
+            const from = this.selectedSplitFrame ?? this.currentFrame;
+            this.cutAfterBreak(from, sec);
+        });
         bind('[data-a="run-select-toggle"]', () => this.toggleRunSelectMode());
         bind('[data-a="video-duplicate"]', () => this.duplicateSelectedVideoSegment());
         bind('[data-a="video-group-prev"]', () => this.stepSelectedGroup(-1));
@@ -4040,10 +4051,16 @@ class MiniMaxH3DirectorEditor {
         this.canvas.addEventListener("dblclick", (e) => {
             stopDomEvent(e);
             e.preventDefault();
-            // fl2v: double-click still replaces the start frame. Other modes do not split.
-            if (!this.isFl2vMode()) return;
+            // fl2v: double-click still replaces the start frame.
+            // Video timeline: double-click a segment zooms to it (again = whole timeline).
             const { x, y } = this.getMousePos(e);
             const hit = this.hitTest(x, y);
+            if (!this.isFl2vMode()) {
+                if (hit?.type === "segment" && !this.usesBatchTimeline() && !this.isGenMode()) {
+                    this.focusSegment(hit.index);
+                }
+                return;
+            }
             if (hit?.type === "segment" || hit?.type === "edge") {
                 const idx = hit.index ?? this.selectedIndex;
                 if (idx !== this.selectedIndex) flushFl2vPromptDraft(this);
@@ -4058,8 +4075,9 @@ class MiniMaxH3DirectorEditor {
         });
         this.canvas.addEventListener("contextmenu", (e) => {
             e.preventDefault();
+            stopDomEvent(e);
             if (this.isFl2vMode()) return;
-            this.addSplitAtMouse(e);
+            this.openTimelineMenu(e);
         });
         this._onMouseMove = (e) => this.onMouseMove(e);
         this._onMouseUp = () => this.onMouseUp();
@@ -4099,7 +4117,11 @@ class MiniMaxH3DirectorEditor {
                             : t("tooltip.dragSegmentOrder")));
             } else {
                 this.canvas.style.cursor = "";
-                this.canvas.title = "";
+                // Hover readout: frame and time under the mouse.
+                const f = this.xToFrame(x, this.getLayoutWidth());
+                this.canvas.title = this.getTotalFrames() > 0 && !this.isFl2vMode()
+                    ? t("canvas.hoverFrame", { f, s: (f / Math.max(1, this.getFrameRate())).toFixed(2) })
+                    : "";
             }
         };
         window.addEventListener("mousemove", this._onMouseMove);
@@ -4196,6 +4218,7 @@ class MiniMaxH3DirectorEditor {
     }
 
     destroy() {
+        this.closeTimelineMenu?.();
         clearTimeout(this._syncTimer);
         clearTimeout(this._settleRenderTimer);
         clearTimeout(this._settleRenderLateTimer);
@@ -10375,6 +10398,154 @@ class MiniMaxH3DirectorEditor {
         this._syncStagePreview(this.currentFrame, { force: true });
         this.updateVideoNameLabel();
         return true;
+    }
+
+    /** Cut a segment of exactly ``sec`` seconds starting at ``startFrame`` (a break or the
+     * playhead), make it the only segment to run, and zoom the timeline to it. */
+    cutAfterBreak(startFrame, sec) {
+        if (this.isGenMode() || this.isImageBatch() || this.isFl2vMode()) return;
+        const total = this.getTotalFrames();
+        if (!(total > 0)) return;
+        const start = clamp(Math.round(Number(startFrame) || 0), 0, total);
+        const len = Math.max(MIN_SEG, Math.round((Number(sec) || 5) * this.getFrameRate()));
+        const end = Math.min(total, start + len);
+        if (start > 0) this.splitAtFrame(start); // no-op when a cut is already there
+        if (end < total) {
+            this.splitAtFrame(end);
+            // Don't leave a sliver (< 1 s) between the new cut and the next break:
+            // merge it into the following segment.
+            const after = (this.timeline.segments || []).find((s) => (parseInt(s.start, 10) || 0) === end);
+            const afterEnd = after ? end + (parseInt(after.length, 10) || 0) : 0;
+            if (after && (afterEnd - end) < this.getFrameRate() && this.getEditableSplitFrames().includes(afterEnd)) {
+                this.selectedSplitFrame = afterEnd;
+                this.deleteSelectedSplitPoint();
+            }
+        }
+        const segs = this.timeline.segments || [];
+        const idx = segs.findIndex((s) => (parseInt(s.start, 10) || 0) === start);
+        if (idx >= 0) {
+            this.selectedIndex = idx;
+            this.timeline.runSelectEnabled = true;
+            this.timeline.runSelection = [idx];
+            this.updateRunSelectUI?.();
+            this.commit(false, { syncTimeline: true });
+        }
+        this.selectedSplitFrame = null;
+        this.updateSplitPointUI?.();
+        this.updateSelectionUI?.();
+        this.zoomToRange(start, end);
+    }
+
+    /** Right-click menu on the timeline: split, cut N s, merge, delete, zoom, undo. */
+    openTimelineMenu(e) {
+        this.closeTimelineMenu();
+        const { x, y } = this.getMousePos(e);
+        const width = this.getLayoutWidth();
+        const frame = this.xToFrame(x, width);
+        const hit = this.hitTest(x, y);
+        const videoTrack = !this.usesBatchTimeline() && !this.isGenMode() && !this.isImageBatch();
+        const segs = this.timeline.segments || [];
+        const cutSec = Number(this.root.querySelector('[data-r="split-cut-sec"]')?.value) || 5;
+        const items = [];
+        items.push({ label: t("tlmenu.splitHere", { f: frame }), run: () => this.splitAtFrame(frame) });
+        if (videoTrack) {
+            const from = hit?.type === "split" ? hit.frame : frame;
+            items.push({ label: t("tlmenu.cutHere", { s: cutSec }), run: () => this.cutAfterBreak(from, cutSec) });
+        }
+        if (hit?.type === "split") {
+            items.push({
+                label: t("tlmenu.deleteSplit"),
+                run: () => { this.selectedSplitFrame = hit.frame; this.deleteSelectedSplitPoint(); },
+            });
+        }
+        const segIdx = hit?.type === "segment" || hit?.type === "edge" ? hit.index : -1;
+        const seg = segs[segIdx];
+        if (seg && videoTrack) {
+            const end = (parseInt(seg.start, 10) || 0) + (parseInt(seg.length, 10) || 0);
+            const editable = this.getEditableSplitFrames();
+            if (editable.includes(end)) {
+                items.push({ label: t("tlmenu.mergeNext"), run: () => { this.selectedSplitFrame = end; this.deleteSelectedSplitPoint(); } });
+            }
+            const start = parseInt(seg.start, 10) || 0;
+            if (editable.includes(start)) {
+                items.push({ label: t("tlmenu.mergePrev"), run: () => { this.selectedSplitFrame = start; this.deleteSelectedSplitPoint(); } });
+            }
+            items.push({ label: t("tlmenu.focus"), run: () => this.zoomToRange(start, end) });
+            if (segs.length > 1) {
+                items.push({ label: t("tlmenu.deleteSegment"), danger: true, run: () => { this.selectedIndex = segIdx; this.deleteSelectedSegment(); } });
+            }
+        }
+        items.push({ sep: true });
+        if (this.getTimelineZoom() > 1) items.push({ label: t("tlmenu.fit"), run: () => this.setTimelineZoom(1) });
+        items.push({ label: t("tlmenu.undo"), disabled: !this._undoStack?.length, run: () => this.timelineUndo() });
+        items.push({ label: t("tlmenu.redo"), disabled: !this._redoStack?.length, run: () => this.timelineRedo() });
+
+        const menu = document.createElement("div");
+        menu.className = "bd-tl-menu";
+        menu.style.cssText = "position:fixed;z-index:100000;min-width:220px;padding:4px 0;background:#222;border:1px solid #444;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.5);font:12px sans-serif;color:#ddd";
+        for (const it of items) {
+            if (it.sep) {
+                const hr = document.createElement("div");
+                hr.style.cssText = "height:1px;margin:4px 0;background:#3a3a3a";
+                menu.appendChild(hr);
+                continue;
+            }
+            const b = document.createElement("div");
+            b.textContent = it.label;
+            b.style.cssText = `padding:6px 14px;cursor:${it.disabled ? "default" : "pointer"};color:${it.disabled ? "#666" : (it.danger ? "#ff7b7b" : "#ddd")}`;
+            if (!it.disabled) {
+                b.onmouseenter = () => { b.style.background = "#2f5a40"; };
+                b.onmouseleave = () => { b.style.background = ""; };
+                b.onmousedown = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+                b.onclick = (ev) => {
+                    ev.stopPropagation();
+                    this.closeTimelineMenu();
+                    it.run();
+                    this.scheduleRender();
+                };
+            }
+            menu.appendChild(b);
+        }
+        document.body.appendChild(menu);
+        const mw = menu.offsetWidth, mh = menu.offsetHeight;
+        menu.style.left = `${Math.min(e.clientX, window.innerWidth - mw - 4)}px`;
+        menu.style.top = `${Math.min(e.clientY, window.innerHeight - mh - 4)}px`;
+        this._tlMenu = menu;
+        this._tlMenuClose = (ev) => {
+            if (ev.type === "keydown" && ev.key !== "Escape") return;
+            if (ev.type === "mousedown" && menu.contains(ev.target)) return;
+            this.closeTimelineMenu();
+        };
+        setTimeout(() => {
+            window.addEventListener("mousedown", this._tlMenuClose, true);
+            window.addEventListener("keydown", this._tlMenuClose, true);
+            window.addEventListener("wheel", this._tlMenuClose, true);
+        }, 0);
+    }
+
+    closeTimelineMenu() {
+        if (this._tlMenuClose) {
+            window.removeEventListener("mousedown", this._tlMenuClose, true);
+            window.removeEventListener("keydown", this._tlMenuClose, true);
+            window.removeEventListener("wheel", this._tlMenuClose, true);
+            this._tlMenuClose = null;
+        }
+        this._tlMenu?.remove();
+        this._tlMenu = null;
+    }
+
+    /** Zoom to segment ``index``; if it is already framed, go back to the whole timeline. */
+    focusSegment(index) {
+        const seg = (this.timeline.segments || [])[index];
+        if (!seg) return;
+        const start = parseInt(seg.start, 10) || 0;
+        const end = start + (parseInt(seg.length, 10) || 0);
+        const v = this._getViewRange();
+        const len = Math.max(1, end - start);
+        const alreadyFramed = v && Math.abs(v.start - (start - len * 0.06)) < len * 0.1
+            && Math.abs(v.end - (end + len * 0.06)) < len * 0.1;
+        if (alreadyFramed) this.setTimelineZoom(1);
+        else this.zoomToRange(start, end);
     }
 
     addSplitAtMouse(e) {
