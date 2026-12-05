@@ -3034,7 +3034,7 @@ class MiniMaxH3DirectorEditor {
                             <span data-i18n="output.sourceAsGuide.label">原片作引导</span>
                         </label>
                         <select class="bd-select hidden" data-r="guide-swap-type" data-i18n-title="tooltip.swapType" style="height:100%;margin:0;padding:0 6px;border:none;border-left:1px solid rgba(79,255,143,.4);border-radius:0;background:transparent;color:#d7ffe6;font-size:11px;cursor:pointer">
-                            <option value="body" data-i18n="output.swapType.body">换人（全身）</option>
+                            <option value="body" data-i18n="output.swapType.body">换人（Character Swap）</option>
                             <option value="head" data-i18n="output.swapType.head">换头</option>
                         </select>
                         <label class="hidden" data-r="guide-clothes-wrap" data-i18n-title="tooltip.swapClothes">
