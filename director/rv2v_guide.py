@@ -202,7 +202,15 @@ def apply_source_guide(positive, latent: dict, vae, frames):
 
     if frames is None or int(frames.shape[0]) <= 0:
         raise ValueError("rv2v guide mode: this segment has no source frames.")
+    import torch
+
     frame_count, height, width = _latent_frame_count(latent)
+    # Cover the whole sampled length: the segment's source clip can be shorter than the
+    # model's 17k+5 frame grid, so pad with the last frame instead of leaving the tail
+    # (including the last exported frames) without a guide.
+    if int(frames.shape[0]) < frame_count:
+        pad = frames[-1:].repeat(frame_count - int(frames.shape[0]), 1, 1, 1)
+        frames = torch.cat([frames, pad], dim=0)
     n = _guide_clip_length(min(int(frames.shape[0]), frame_count))
     clip = frames[:n, :, :, :3]
     if float(clip.detach().max()) > 1.5:
