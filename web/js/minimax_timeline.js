@@ -2355,6 +2355,7 @@ class MiniMaxH3DirectorEditor {
         const initTotal = Math.max(0, parseInt(this.totalFramesWidget?.value || 124, 10));
         const initFps = coerceTimelineFps(this.frameRateWidget?.value || 24);
         this.timeline = parseTimeline(this.timelineWidget?.value, initTotal, initFps);
+        this._undoResetPending = true; // new timeline loaded: start a fresh cut history
         this.buildDOM();
         this.bindEvents();
         this._unsubLocale = onLocaleChange(() => this.applyLocale());
@@ -3004,6 +3005,10 @@ class MiniMaxH3DirectorEditor {
                             <label data-i18n="toolbar.equalSplitCount">份数</label>
                             <input type="number" class="bd-num" data-r="equal-n" min="2" max="64" value="2" style="width:56px" data-i18n-title="tooltip.equalSplitN">
                             <button type="button" class="bd-btn bd-btn-primary" data-a="equal-confirm" data-i18n="toolbar.equalSplitConfirm">确认均分</button>
+                            <label data-i18n="toolbar.splitEvery" data-i18n-title="tooltip.splitEvery" style="margin-left:8px;padding-left:10px;border-left:1px solid #333">或每</label>
+                            <input type="number" class="bd-num" data-r="equal-every-sec" min="0.5" step="0.5" value="7" style="width:56px" data-i18n-title="tooltip.splitEvery">
+                            <label data-i18n="split.cutUnit">秒</label>
+                            <button type="button" class="bd-btn bd-btn-primary" data-a="equal-every-confirm" data-i18n="toolbar.splitEveryConfirm" data-i18n-title="tooltip.splitEvery">按秒分割</button>
                         </div>
                     </div>
                     <button type="button" class="bd-btn" data-a="smart-split" data-i18n="toolbar.smartSplit" data-i18n-title="tooltip.smartSplit">智能分割</button>
@@ -3625,6 +3630,16 @@ class MiniMaxH3DirectorEditor {
         bind('[data-a="split"]', () => this.splitAtFrame(this.currentFrame));
         bind('[data-a="equal"]', () => this.toggleEqualPop());
         bind('[data-a="equal-confirm"]', () => this.confirmEqualSplit());
+        bind('[data-a="equal-every-confirm"]', () => this.confirmSplitEvery());
+        this.root.querySelector('[data-r="equal-every-sec"]')?.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+                e.preventDefault();
+                this.confirmSplitEvery();
+            } else if (e.key === "Escape") {
+                this.closeEqualPop();
+            }
+        });
         this.equalCountInput?.addEventListener("keydown", (e) => {
             e.stopPropagation();
             if (e.key === "Enter") {
@@ -4308,6 +4323,7 @@ class MiniMaxH3DirectorEditor {
             const initTotal = Math.max(0, parseInt(this.totalFramesWidget?.value || data.totalFrames || 124, 10));
             const initFps = coerceTimelineFps(this.frameRateWidget?.value || data.frameRate || 24);
             this.timeline = parseTimeline(this.timelineWidget?.value, initTotal, initFps);
+            this._undoResetPending = true; // new timeline loaded: start a fresh cut history
             const importedGlobalPrompt = this.timeline.global?.prompt ?? "";
             if (this.globalPromptWidget) this.globalPromptWidget.value = importedGlobalPrompt;
             if (this.globalPrompt) {
@@ -7635,10 +7651,12 @@ class MiniMaxH3DirectorEditor {
         this._undoStack = this._undoStack || [];
         this._redoStack = this._redoStack || [];
         if (this._undoSig != null && !this._undoApplying) {
-            const prevIds = new Set((this._undoSegs || []).map((s) => s.id));
-            const related = segs.some((s) => prevIds.has(s.id));
-            if (total !== this._undoTotal || !related) {
-                // Different video / workflow loaded: start a fresh history.
+            // A loaded timeline (workflow / pack / reload) or a different video length starts a
+            // fresh history. Equal split / Split every replace every segment id, so ids are not
+            // a reliable "same timeline" test.
+            const reset = this._undoResetPending || total !== this._undoTotal;
+            this._undoResetPending = false;
+            if (reset) {
                 this._undoStack = [];
                 this._redoStack = [];
             } else if (sig !== this._undoSig) {
@@ -7647,6 +7665,7 @@ class MiniMaxH3DirectorEditor {
                 this._redoStack = [];
             }
         }
+        this._undoResetPending = false;
         this._undoSig = sig;
         this._undoTotal = total;
         this._undoSegs = JSON.parse(JSON.stringify(segs));
@@ -10644,6 +10663,40 @@ class MiniMaxH3DirectorEditor {
         if (!n || n < 2) return;
         this.equalSplit();
         this.closeEqualPop();
+    }
+
+    confirmSplitEvery() {
+        const sec = Number(this.root.querySelector('[data-r="equal-every-sec"]')?.value);
+        if (!(sec > 0)) return;
+        this.splitEvery(sec);
+        this.closeEqualPop();
+    }
+
+    /** Cut the whole timeline into segments of ``sec`` seconds (e.g. 7 s → 0-7, 7-14, …).
+     * A last piece shorter than one second is merged into the previous segment. Video
+     * clip seams stay cuts. Replaces the current cuts (undo with Ctrl+Z). */
+    splitEvery(sec) {
+        if (this.isGenMode() || this.isFl2vMode() || this.isImageBatch()) return;
+        const total = this.getTotalFrames();
+        const fps = Math.max(1, this.getFrameRate());
+        const step = Math.max(MIN_SEG, Math.round(Number(sec) * fps));
+        if (!(total > 0) || step >= total) return;
+        const points = new Set([0, total]);
+        const clipBounds = this.getClipBoundaries();
+        for (const b of clipBounds) if (b > 0 && b < total) points.add(b);
+        let last = 0;
+        for (let p = step; p < total; p += step) {
+            points.add(p);
+            last = p;
+        }
+        if (last > 0 && total - last < fps && !clipBounds.includes(last)) points.delete(last);
+        const forced = new Set([0, total, ...clipBounds]);
+        const newSegs = this._buildSegmentsFromSplitPoints([...points], forced);
+        if (!newSegs?.length) return;
+        this.timeline.segments = newSegs;
+        this.selectedSplitFrame = null;
+        this.commit();
+        this.updateSplitPointUI();
     }
 
     equalSplit() {
@@ -14513,6 +14566,7 @@ app.registerExtension({
                 const initTotal = Math.max(0, parseInt(ed.totalFramesWidget?.value || 124, 10));
                 const initFps = coerceTimelineFps(ed.frameRateWidget?.value || 24);
                 ed.timeline = parseTimeline(ed.timelineWidget?.value, initTotal, initFps);
+                ed._undoResetPending = true; // new timeline loaded: start a fresh cut history
                 ed.syncFrameRateUI(ed.timeline.frameRate);
                 ed._directorMode = ed.getDirectorMode();
                 if (ed._directorMode === "video") {
