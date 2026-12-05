@@ -114,6 +114,7 @@ import { mountPromptImageMentions, refreshPromptTokenEditors, teardownPromptImag
 import {
     bindSegmentLoraEvents,
     bindSegmentLoraRefs,
+    createLoraSection,
     normalizeLoraRows,
     renderSegmentLoras,
     segmentLoraTemplate,
@@ -3309,6 +3310,7 @@ class MiniMaxH3DirectorEditor {
                         <span class="bd-label" data-i18n="panel.defaultSegmentFrames">默认片段帧数</span>
                         <input type="number" class="bd-num" data-r="gen-default-fc" min="1" max="${MAX_GEN_FRAMES}" value="124" style="width:72px">
                     </div>
+                    <div class="hidden" data-r="global-loras-mount"></div>
                 </div>
             </div>
             <div class="bd-panel" data-r="segment-panel" style="display:none">
@@ -3453,6 +3455,7 @@ class MiniMaxH3DirectorEditor {
         this.mixedT2vPrompt = this.root.querySelector('[data-r="mixed-t2v-prompt"]');
         this.mixedR2vToggle = this.root.querySelector('[data-r="mixed-r2v-toggle"]');
         this.globalPanel = this.root.querySelector('[data-r="global-panel"]');
+        this.globalLorasMount = this.root.querySelector('[data-r="global-loras-mount"]');
         this.globalPanelTitle = this.globalPanel?.querySelector('[data-r="global-panel-title"]')
             || this.globalPanel?.querySelector("b");
         this.r2vCommonHead = this.root.querySelector('[data-r="r2v-common-head"]');
@@ -6580,6 +6583,7 @@ class MiniMaxH3DirectorEditor {
         const r2vOn = this.isR2vCommonEnabled();
         this.globalPanel.style.display = (global || sharedCommon) ? "flex" : "none";
         this.segmentPanel.style.display = (global || sharedCommon) ? "none" : "flex";
+        this.renderGlobalLoras();
         this.syncR2vCommonCollapse();
         this.updateReferenceImageVisibility({
             // Show shared ref chrome only when r2v common is enabled (expanded).
@@ -6592,6 +6596,22 @@ class MiniMaxH3DirectorEditor {
             if (taskUsesReferenceVideo(this.getTaskKey())) this.renderRefVideoSlot();
         }
         this.updateLiveSamplePanel();
+    }
+
+    /** Global mode on the video timeline: the backend samples every segment with
+     * timeline.global.loras, so show that list in the global panel. Other modes keep
+     * their LoRAs on each card / segment panel. */
+    renderGlobalLoras() {
+        const mount = this.globalLorasMount;
+        if (!mount) return;
+        const show = this.isGlobalMode()
+            && !this.isImageBatch() && !this.isGenMode() && !this.isFl2vMode()
+            && !this.usesSharedParamsPanel();
+        mount.classList.toggle("hidden", !show);
+        mount.replaceChildren();
+        if (!show) return;
+        this.timeline.global = this.timeline.global || {};
+        mount.appendChild(createLoraSection(this, this.timeline.global, () => this.timeline.global));
     }
 
     getRefTarget() {
