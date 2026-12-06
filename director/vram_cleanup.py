@@ -206,14 +206,25 @@ def reset_dynamic_vram_state() -> bool:
         import comfy.model_management as mm
         import comfy.model_prefetch
 
+        dynamic = [m for m in mm.loaded_models() if m is not None and m.is_dynamic()]
         comfy.model_prefetch.cleanup_prefetch_queues()
         mm.reset_cast_buffers()
-        for model in mm.loaded_models():
-            if model is not None and model.is_dynamic():
-                model.model.dynamic_pins[model.load_device]["active"] = False
+        for model in dynamic:
+            model.model.dynamic_pins[model.load_device]["active"] = False
         import comfy_aimdo.model_vbar
 
         comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
+        # Also drop every pinned RAM copy (weights and patched weights), so the next
+        # segment rebuilds them like a fresh run does; it only re-reads from disk.
+        freed = 0
+        for model in dynamic:
+            try:
+                freed += int(model.partially_unload_ram(1e30) or 0)
+            except Exception as exc:
+                log.warning("MiniMax H3 Director: dropping pinned RAM of %s failed: %s",
+                            type(getattr(model, "model", None)).__name__, exc)
+        log.info("MiniMax H3 Director: dynamic VRAM reset between segments (%d models, %.0f MB pinned RAM dropped)",
+                 len(dynamic), freed / (1024 * 1024))
         return True
     except Exception as exc:
         log.warning("MiniMax H3 Director: dynamic VRAM reset between segments failed: %s", exc)
