@@ -185,16 +185,51 @@ def cleanup_before_decode(*, enabled: bool = True) -> float:
     return freed
 
 
+def reset_dynamic_vram_state() -> bool:
+    """Run ComfyUI's between-node reset for dynamic VRAM (aimdo) between segments.
+
+    ComfyUI does this after every node (execution.py, the ``finally`` around
+    ``get_output_data``): drop prefetch queues and captured block graphs, reset
+    the cast buffers (which also throws away the pinned RAM copies of
+    LoRA-patched weights, the "patches" pins), mark dynamic pins inactive and
+    reset the VBAR watermarks. The Director runs every segment inside one node,
+    so without this the next segment reuses segment 1's stale patched-weight
+    pins. When the model is streamed (bigger resolutions), the streamed layers
+    then run without the LoRAs applied properly: Character Swap worked in
+    segment 1 only, while each segment run on its own worked. Returns True when it ran.
+    """
+    try:
+        import comfy.memory_management
+
+        if not getattr(comfy.memory_management, "aimdo_enabled", False):
+            return False
+        import comfy.model_management as mm
+        import comfy.model_prefetch
+
+        comfy.model_prefetch.cleanup_prefetch_queues()
+        mm.reset_cast_buffers()
+        for model in mm.loaded_models():
+            if model is not None and model.is_dynamic():
+                model.model.dynamic_pins[model.load_device]["active"] = False
+        import comfy_aimdo.model_vbar
+
+        comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
+        return True
+    except Exception as exc:
+        log.warning("MiniMax H3 Director: dynamic VRAM reset between segments failed: %s", exc)
+        return False
+
+
 def cleanup_segment_vram(*, enabled: bool = True, unload_models: bool = True) -> None:
     """Release segment GPU memory: gc, optional unload of ComfyUI models, empty CUDA cache.
 
-    Also drops ComfyUI prefetch queues. Those are normally cleared once, in the
-    per-node finally, but this node loops every segment inside one execution.
-    Leaving the queues pinned makes later segments fault back to host-to-device
-    copies. Model unload policy is unchanged.
+    Starts with ComfyUI's between-node dynamic VRAM reset (see
+    reset_dynamic_vram_state), because this node loops every segment inside one
+    execution. Model unload policy is unchanged.
     """
     if not enabled:
         return
+    reset_dynamic_vram_state()
     gc.collect()
     try:
         import comfy.model_management as mm

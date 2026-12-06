@@ -101,7 +101,7 @@ from .segment_continuity import (
     resolve_prev_segment_output,
 )
 from .ram_cleanup import system_ram_cleanup
-from .vram_cleanup import cleanup_before_decode, cleanup_segment_vram
+from .vram_cleanup import cleanup_before_decode, cleanup_segment_vram, reset_dynamic_vram_state
 
 log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.core")
 
@@ -1492,6 +1492,10 @@ def execute_director_plan_core(
         # Single / last segment: skip — official H3 also keeps models loaded.
         if clear_vram_between_segments and seg_total > 1:
             cleanup_segment_vram(enabled=True, unload_models=True)
+        else:
+            # Always do ComfyUI's between-node dynamic VRAM reset, or later segments
+            # reuse stale LoRA-patched weight pins (see reset_dynamic_vram_state).
+            reset_dynamic_vram_state()
         # Same routine as the RAM-Cleanup node (file cache + every process's
         # working set), run here between segments with the models unloaded.
         if clear_ram_between_segments and seg.index > 0:
