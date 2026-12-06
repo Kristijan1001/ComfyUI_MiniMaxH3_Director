@@ -129,39 +129,12 @@ KEEP_CLOTHES_PROMPT = (
 OUTFIT_PICTURE_TAG = "<Picture 2>"
 
 
-FACE_DETECTOR = "face_yolov8m.pt"  # same detector FaceRefine uses (models/ultralytics/bbox)
-
-
-def _blank_faces(img):
-    """Grey out every detected face (plus hair above and chin below) in [1,H,W,3], so the
-    outfit picture carries clothing only and no identity. Returns (image, note)."""
-    try:
-        from .face_refine.track import _to_bgr_u8, load_detector
-
-        detector = load_detector(FACE_DETECTOR)
-    except Exception as exc:  # missing ultralytics or model file
-        log.warning("rv2v guide mode: face detector unavailable (%s); outfit picture keeps the face.", exc)
-        return img, "face NOT removed (face detector unavailable)"
-    res = detector.predict(_to_bgr_u8(img[0]), conf=0.3, verbose=False)[0]
-    boxes = res.boxes.xyxy.tolist() if len(res.boxes) else []
-    if not boxes:
-        return img, "no face found to remove"
-    out = img.clone()
-    h, w = int(img.shape[1]), int(img.shape[2])
-    for x0, y0, x1, y1 in boxes:
-        bw, bh = x1 - x0, y1 - y0
-        xa, xb = max(0, int(x0 - 0.3 * bw)), min(w, int(x1 + 0.3 * bw))
-        ya, yb = max(0, int(y0 - 0.7 * bh)), min(h, int(y1 + 0.2 * bh))
-        out[:, ya:yb, xa:xb, :] = REF_GREY
-    return out, f"face removed ({len(boxes)})"
-
-
 # ── Keep the video's clothes: pre-edit the character picture with MiniMax H3 Image ──
 # The Character Swap LoRA copies the whole look of the character picture, clothes
 # included. So when "Change clothes" is off, the character picture is first re-dressed
 # with the MiniMax H3 Image edit model, the same way as the "MiniMax H3 Image - Image Edit
 # + PE" workflow: Picture 1 = the character, Picture 2 = the first frame of the selected
-# segment (faces greyed out),
+# segment, sent as it is,
 # a Prompt Studio pass (prompt, LoRAs, optional prompt writer), Longest Side for the
 # canvas, then KSampler (lcm, simple, 6 steps, CFG 1, negative = Conditioning Zero Out)
 # and VAE Decode. Every setting is in the Director's "Outfit edit" dialog
@@ -496,15 +469,13 @@ def outfit_reference_for_plan(plan, fallback_frames=None):
 
 
 def outfit_reference_from_frame(frame):
-    """The frame as it is (like the workflow's video frame), with faces greyed out so no
-    identity leaks into the edit. Returns (image [1,H,W,3] or None, note)."""
+    """The frame as it is, like the workflow's video frame. Returns (image [1,H,W,3] or None, note)."""
     if frame is None:
         return None, "no source frame for the outfit picture"
     img = frame[:1, :, :, :3].float()
     if float(img.detach().max()) > 1.5:
         img = img / 255.0
-    img, face_note = _blank_faces(img.clamp(0.0, 1.0))
-    return img.clamp(0.0, 1.0), face_note
+    return img.clamp(0.0, 1.0), f"{int(img.shape[2])}x{int(img.shape[1])}, as is"
 
 # Official MiniMax H3 Head Swap LoRA prompt (minimax_h3_head_swap_v1.0_r32), copied from the
 # author's workflow. It keeps the literal <Video 1> text: unlike body_swap, this LoRA was trained
