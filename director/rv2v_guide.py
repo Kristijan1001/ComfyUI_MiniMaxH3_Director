@@ -49,7 +49,7 @@ def _load_bg_model():
     return _bg_model
 
 
-def prepare_guide_ref(image, cutout: bool = True):
+def prepare_guide_ref(image, cutout: bool = True, target_pixels: int = 0):
     """Official Character Swap reference prep: cut the subject out, put it on grey, scale to 0.5 MP.
 
     ``cutout`` False (head swap) leaves the picture as it is, like the Head Swap
@@ -80,7 +80,12 @@ def prepare_guide_ref(image, cutout: bool = True):
         img = img * mask + REF_GREY * (1.0 - mask)
 
     h, w = int(img.shape[1]), int(img.shape[2])
-    scale = (REF_MEGAPIXELS * 1024 * 1024 / float(w * h)) ** 0.5
+    # At least 0.5 MP (official workflow), and at least the video frame's pixel area.
+    # ReferenceToVideo "match" only scales references DOWN to the frame area, so a
+    # 0.5 MP picture in a bigger video (e.g. 768x1344 = 1 MP) carries half the weight
+    # it has at 480p, and harder shots lose the swap.
+    area = max(REF_MEGAPIXELS * 1024 * 1024, float(target_pixels or 0))
+    scale = (area / float(w * h)) ** 0.5
     nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
     if (nw, nh) != (w, h):
         img = comfy.utils.common_upscale(img.movedim(-1, 1), nw, nh, "lanczos", "disabled").movedim(1, -1)

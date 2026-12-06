@@ -1137,7 +1137,9 @@ def execute_director_plan_core(
                 # Head swap sends the head photo unchanged (official workflow); body swap cuts out.
                 prepared = {}
                 for key, tensor in ref_images.items():
-                    prepared[key], ref_note = prepare_guide_ref(tensor, cutout=not head_swap)
+                    prepared[key], ref_note = prepare_guide_ref(
+                        tensor, cutout=not head_swap, target_pixels=int(ctx_w) * int(ctx_h),
+                    )
                     reports.append(
                         f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {ref_note}"
                     )
