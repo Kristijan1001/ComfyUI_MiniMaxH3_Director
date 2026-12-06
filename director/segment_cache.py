@@ -327,9 +327,12 @@ def _segment_identity_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[
             payload["remake"] = remake_ident
     # Same rule for rv2v "Source as guide": only add the key when it is on.
     if getattr(seg, "task_key", "") == "rv2v" and bool(getattr(plan, "source_as_guide", False)):
-        payload["source_as_guide"] = "guide+ref-cutout+prompt-as-written+outfit-edit-3frames"
+        payload["source_as_guide"] = "guide+ref-cutout+prompt-as-written+outfit-edit-studio"
         if not bool(getattr(plan, "swap_clothes", True)):
             payload["swap_clothes"] = False
+            from .rv2v_guide import outfit_edit_settings
+
+            payload["outfit_edit"] = outfit_edit_settings(getattr(plan, "outfit_edit", None))
     if plan.continuity_enabled and bool(getattr(plan, "continuity_keep_tail", True)):
         payload["continuity_keep_tail"] = True
     witness = getattr(plan, "external_groups_witness", None)

@@ -296,6 +296,8 @@ class DirectorPlan:
     source_as_guide: bool = False
     # With source_as_guide: True = clothes from the reference picture (the app), False = keep the video's.
     swap_clothes: bool = True
+    # With swap_clothes False: the "Outfit edit" settings (output.outfitEdit), see rv2v_guide.
+    outfit_edit: dict | None = None
     # Pixel-frame cache codec. "raw" = uint8 .pt; "ffv1" = lossless mkv.
     cache_frames_codec: str = "raw"
     run_indices: frozenset[int] | None = None  # None = run all segments
@@ -1017,6 +1019,7 @@ def build_director_plan(
             output_block.get("sourceAsGuide") is True or output_block.get("source_as_guide") is True
         ),
         swap_clothes=output_block.get("swapClothes", output_block.get("swap_clothes", True)) is not False,
+        outfit_edit=output_block.get("outfitEdit") if isinstance(output_block.get("outfitEdit"), dict) else None,
         run_indices=_parse_run_selection(timeline, len(segments)),
         continuity_enabled=continuity_enabled,
         continuity_overlap_frames=continuity_overlap,

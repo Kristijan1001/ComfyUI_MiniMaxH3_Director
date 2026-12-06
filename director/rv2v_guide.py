@@ -20,6 +20,8 @@ Guide mode is the Director's "Source as guide" switch (timeline output
 
 from __future__ import annotations
 
+import json
+import re
 import logging
 
 log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.rv2v_guide")
@@ -157,16 +159,18 @@ def _blank_faces(img):
 # ── Keep the video's clothes: pre-edit the character picture with MiniMax H3 Image ──
 # The Character Swap LoRA copies the whole look of the character picture, clothes
 # included. So when "Change clothes" is off, the character picture is first re-dressed
-# with the MiniMax H3 Image edit model (Picture 1 = character, Pictures 2-4 = three frames
-# of the video's first segment, cut out with the face greyed out, so a frame that only
-# shows part of the outfit is covered by the others), and that edited picture becomes the character
-# reference for the video swap. Settings follow the H3 Image edit workflow: 6 steps,
-# euler + simple, CFG 1, negative = Conditioning Zero Out. The result is cached on disk
-# per character + outfit picture, so it runs once, not every run.
+# with the MiniMax H3 Image edit model, the same way as the "MiniMax H3 Image - Image Edit
+# + PE" workflow: Picture 1 = the character, Picture 2 = the video person (three frames of
+# segment 1 side by side, faces greyed out, so a close-up frame is covered by the others),
+# a Prompt Studio pass (prompt, LoRAs, optional prompt writer), Longest Side for the
+# canvas, then KSampler (lcm, simple, 6 steps, CFG 1, negative = Conditioning Zero Out)
+# and VAE Decode. Every setting is in the Director's "Outfit edit" dialog
+# (output.outfitEdit). The result is cached on disk per character + outfit picture +
+# settings, so it runs once, not every run.
 IMAGE_EDIT_UNET_HINT = "minimax_h3_image_pruned"
 IMAGE_EDIT_VAE_HINT = "minimax_h3_image_vae"
-IMAGE_EDIT_STEPS = 6
-OUTFIT_FRAMES = 3  # outfit pictures taken from segment 1, at 1/6, 1/2 and 5/6 of it
+OUTFIT_FRAMES = 3  # frames taken from segment 1, at 1/6, 1/2 and 5/6 of it
+OUTFIT_STRIP_HEIGHT = 1024
 # Tested on the H3 Image edit model: naming every part of the outfit (top, bottom, legwear,
 # footwear) and saying none of the old outfit remains is what makes it swap the whole outfit.
 # Shorter wording kept the cut of Picture 1's top, or dropped the trousers.
@@ -174,23 +178,36 @@ OUTFIT_EDIT_PROMPT = (
     "Edit <Picture 1>: change only the clothes of the person in <Picture 1>. Keep that person exactly: "
     "face, hair, skin, body shape and proportions, and keep the pose, framing, lighting and background "
     "of <Picture 1>. Replace the complete outfit of <Picture 1> (top, bottom, legwear, footwear and "
-    "accessories) with the complete outfit worn in {refs}{views}: the same top, the same bottom, the "
-    "same legwear and the same footwear, each with the same type, cut, length, fit, colors, patterns "
-    "and materials. Nothing of the old outfit of <Picture 1> remains. Take only the clothes from "
-    "{refs}, never their face, hair or body."
+    "accessories) with the complete outfit worn in <Picture 2> (the same outfit seen in several video "
+    "frames side by side): the same top, the same bottom, the same legwear and the same footwear, each "
+    "with the same type, cut, length, fit, colors, patterns and materials. Nothing of the old outfit of "
+    "<Picture 1> remains. Take only the clothes from <Picture 2>, never their face, hair or body."
 )
+OUTFIT_EDIT_DEFAULTS = {
+    "prompt": OUTFIT_EDIT_PROMPT,
+    "loras": [],
+    "trigger_mode": "append",
+    "writer": {"on": False, "model": "", "clip_type": "stable_diffusion", "system": ""},
+    "sampler": "lcm",
+    "scheduler": "simple",
+    "steps": 6,
+    "cfg": 1.0,
+    "longest_side": 3840,
+}
 
 
-def outfit_edit_prompt(outfit_count: int) -> str:
-    """The edit prompt for Picture 1 plus ``outfit_count`` outfit pictures (Picture 2, 3, ...)."""
-    n = max(1, int(outfit_count))
-    tags = [f"<Picture {i}>" for i in range(2, n + 2)]
-    if n == 1:
-        refs, views = tags[0], ""
-    else:
-        refs = ", ".join(tags[:-1]) + " and " + tags[-1]
-        views = " (the same outfit seen in different frames of one video)"
-    return OUTFIT_EDIT_PROMPT.format(refs=refs, views=views)
+def outfit_edit_settings(raw) -> dict:
+    """output.outfitEdit from the timeline merged over the defaults."""
+    out = json.loads(json.dumps(OUTFIT_EDIT_DEFAULTS))
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k == "writer" and isinstance(v, dict):
+                out["writer"].update(v)
+            elif v is not None:
+                out[k] = v
+    if not str(out.get("prompt") or "").strip():
+        out["prompt"] = OUTFIT_EDIT_PROMPT
+    return out
 
 
 def _find_model_file(folder: str, hint: str) -> str | None:
@@ -204,7 +221,7 @@ def _find_model_file(folder: str, hint: str) -> str | None:
     return sorted(hits, key=len)[0] if hits else None
 
 
-def _image_key(prompt: str, *images) -> str:
+def _image_key(settings: dict, *images) -> str:
     import hashlib
 
     h = hashlib.sha1()
@@ -212,14 +229,89 @@ def _image_key(prompt: str, *images) -> str:
         small = img[:1, ::8, ::8, :3].detach().float().cpu().contiguous()
         h.update(str(tuple(img.shape)).encode())
         h.update(small.numpy().tobytes())
-    h.update(prompt.encode())
+    h.update(json.dumps(settings, sort_keys=True).encode())
     return h.hexdigest()[:20]
 
 
-def outfit_edit_character(clip, character, outfits, seed: int = 0):
-    """Re-dress ``character`` [1,H,W,3] in the clothes shown in ``outfits`` (one [1,H,W,3]
-    picture or a list of them, the same outfit in several frames) with the MiniMax H3 Image
-    edit model. Returns (image, note); (None, note) if it can't run."""
+def _picture_tags(text: str) -> str:
+    """Prompt Studio style <image1> / <image 1> tags -> <Picture 1>."""
+    return re.sub(r"<\s*image\s*(\d+)\s*>", r"<Picture \1>", text, flags=re.IGNORECASE)
+
+
+def _prompt_studio(model, clip, settings, character, outfit):
+    """Run the Prompt Studio node exactly as the edit workflow does: LoRAs onto model + clip,
+    prompt (rewritten by the writer when it is on). Returns (model, clip, prompt, note)."""
+    import nodes
+
+    state = {
+        "prompt": str(settings.get("prompt") or ""),
+        "loras": list(settings.get("loras") or []),
+        "trigger_mode": settings.get("trigger_mode") or "append",
+        "writer": dict(settings.get("writer") or {}),
+        "history": False,
+    }
+    # Free the writer right after it has written, so the edit and the video model get the memory.
+    state["writer"]["release"] = True
+    cls = nodes.NODE_CLASS_MAPPINGS.get("PromptStudio")
+    if cls is not None:
+        res = cls().run(model=model, clip=clip, PromptStudioState=json.dumps(state),
+                        image_1=character, image_2=outfit)
+        result = res["result"] if isinstance(res, dict) else res
+        model, clip, prompt = result[0], result[1], str(result[2])
+        ui = (res.get("ui") or {}).get("prompt_studio", [{}])[0] if isinstance(res, dict) else {}
+        bits = []
+        if ui.get("loras"):
+            bits.append("LoRA " + ", ".join(ui["loras"]))
+        bits.append("prompt written by " + str(state["writer"].get("model") or "the writer")
+                    if ui.get("generated") else "prompt as typed")
+        # Writer output or typed text: <image1> style tags become the <Picture 1> the model reads.
+        prompt = _picture_tags(prompt)
+        return model, clip, prompt, "; ".join(bits)
+    # Prompt Studio not installed: LoRAs still apply, the writer can't run.
+    import comfy.sd
+    import comfy.utils
+    import folder_paths
+
+    applied = []
+    for item in state["loras"]:
+        if not item.get("active", item.get("on", True)):
+            continue
+        path = folder_paths.get_full_path("loras", item.get("name", ""))
+        if not path:
+            continue
+        w = comfy.utils.load_torch_file(path, safe_load=True)
+        s = float(item.get("strength", 1.0))
+        model, clip = comfy.sd.load_lora_for_models(model, clip, w, s, float(item.get("clip", s)))
+        applied.append(item["name"])
+    note = ("LoRA " + ", ".join(applied) + "; " if applied else "") + "prompt as typed"
+    if state["writer"].get("on"):
+        note += " (Prompt Studio not installed, writer skipped)"
+    return model, clip, _picture_tags(state["prompt"]), note
+
+
+def _longest_side_size(image, longest_side: int):
+    """Canvas size like the workflow's Longest Side node (ratio keep, step 32)."""
+    import nodes
+
+    state = {"size": int(longest_side), "ratio": "keep", "step": 32, "anchor": "center",
+             "allow_upscale": True, "resample": "auto"}
+    cls = nodes.NODE_CLASS_MAPPINGS.get("PixaromaLongestSide")
+    if cls is not None:
+        try:
+            res = cls().run(image, LongestSideState=json.dumps(state))
+            result = res["result"] if isinstance(res, dict) else res
+            return int(result[1]), int(result[2])
+        except Exception as exc:
+            log.warning("rv2v guide mode: Longest Side node failed (%s); computing the size here.", exc)
+    h, w = int(image.shape[1]), int(image.shape[2])
+    scale = float(longest_side) / float(max(w, h))
+    return max(32, int(round(w * scale / 32)) * 32), max(32, int(round(h * scale / 32)) * 32)
+
+
+def outfit_edit_character(clip, character, outfit, settings=None, seed: int = 0):
+    """Re-dress ``character`` [1,H,W,3] in the clothes shown in ``outfit`` [1,H,W,3] with the
+    MiniMax H3 Image edit model and ``settings`` (output.outfitEdit). Returns (image, note);
+    (None, note) if it can't run."""
     import os
 
     import comfy.model_management
@@ -231,14 +323,13 @@ def outfit_edit_character(clip, character, outfits, seed: int = 0):
 
     from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
 
-    if not isinstance(outfits, (list, tuple)):
-        outfits = [outfits]
-    outfits = [o for o in outfits if o is not None]
-    if not outfits:
+    settings = outfit_edit_settings(settings)
+    if outfit is None:
         return None, "H3 Image edit skipped (no outfit picture)"
-    prompt = outfit_edit_prompt(len(outfits))
+    character = character[:1, :, :, :3]
+    outfit = outfit[:1, :, :, :3]
     cache_dir = os.path.join(folder_paths.get_output_directory(), "minimax_seg_cache", "outfit_edit")
-    key = _image_key(prompt, character, *outfits)
+    key = _image_key(settings, character, outfit)
     cache_path = os.path.join(cache_dir, f"{key}.png")
     if os.path.isfile(cache_path):
         arr = np.asarray(Image.open(cache_path).convert("RGB")).astype(np.float32) / 255.0
@@ -254,28 +345,36 @@ def outfit_edit_character(clip, character, outfits, seed: int = 0):
     model = nodes.UNETLoader().load_unet(unet_name, "default")[0]
     vae = nodes.VAELoader().load_vae(vae_name)[0]
     try:
+        model, edit_clip, prompt, studio_note = _prompt_studio(model, clip, settings, character, outfit)
+        log.info("rv2v guide mode: outfit edit prompt: %s", prompt)
+        width, height = _longest_side_size(character, int(settings.get("longest_side") or 0) or 3840)
         out = MiniMaxH3ImageConditioning.execute(
-            clip=clip, prompt=prompt, width=0, height=0, vae=vae,
-            images={"image_1": character[:1, :, :, :3],
-                    **{f"image_{i}": o[:1, :, :, :3] for i, o in enumerate(outfits, 2)}},
+            clip=edit_clip, prompt=prompt, width=width, height=height, vae=vae,
+            images={"image_1": character, "image_2": outfit},
         )
         args = out.args if hasattr(out, "args") else out
         positive, latent = args[0], args[1]
         negative = nodes.ConditioningZeroOut().zero_out(positive)[0]
         samples = nodes.common_ksampler(
-            model, int(seed) & 0xFFFFFFFFFFFFFFFF, IMAGE_EDIT_STEPS, 1.0, "euler", "simple",
-            positive, negative, latent, denoise=1.0,
+            model, int(seed) & 0xFFFFFFFFFFFFFFFF, int(settings.get("steps") or 6),
+            float(settings.get("cfg") or 1.0), str(settings.get("sampler") or "lcm"),
+            str(settings.get("scheduler") or "simple"), positive, negative, latent, denoise=1.0,
         )[0]
         image = nodes.VAEDecode().decode(vae, samples)[0][:1].float().clamp(0.0, 1.0).cpu()
     finally:
-        del model, vae
+        model = edit_clip = vae = None
         comfy.model_management.unload_all_models()
         comfy.model_management.soft_empty_cache()
 
     os.makedirs(cache_dir, exist_ok=True)
     Image.fromarray((image[0].numpy() * 255.0).round().astype(np.uint8)).save(cache_path)
+    Image.fromarray((outfit[0].float().clamp(0, 1).cpu().numpy() * 255.0).round().astype(np.uint8)).save(
+        os.path.join(cache_dir, f"{key}_picture2.png"))
+    with open(os.path.join(cache_dir, f"{key}_prompt.txt"), "w", encoding="utf-8") as fh:
+        fh.write(prompt)
     log.info("rv2v guide mode: character re-dressed with H3 Image edit -> %s", cache_path)
-    return image, f"re-dressed with H3 Image edit ({int(image.shape[2])}x{int(image.shape[1])}, saved {key})"
+    return image, (f"re-dressed with H3 Image edit ({int(image.shape[2])}x{int(image.shape[1])}, "
+                   f"{settings.get('sampler')} {settings.get('steps')} steps, {studio_note}, saved {key})")
 
 
 def outfit_edit_for_plan(plan, clip, character, fallback_frames=None):
@@ -283,12 +382,15 @@ def outfit_edit_for_plan(plan, clip, character, fallback_frames=None):
     cached = getattr(plan, "_outfit_edit", None)
     if cached is not None:
         return cached
-    outfits, outfit_note = outfit_reference_for_plan(plan, fallback_frames=fallback_frames)
-    if not outfits:
+    outfit, outfit_note = outfit_reference_for_plan(plan, fallback_frames=fallback_frames)
+    if outfit is None:
         result = (None, f"H3 Image edit skipped ({outfit_note})")
     else:
         try:
-            img, note = outfit_edit_character(clip, character, outfits, seed=getattr(plan, "sample_seed", 0) or 0)
+            img, note = outfit_edit_character(
+                clip, character, outfit, settings=getattr(plan, "outfit_edit", None),
+                seed=getattr(plan, "sample_seed", 0) or 0,
+            )
             result = (img, f"{note}; {outfit_note}")
         except Exception as exc:
             log.exception("rv2v guide mode: H3 Image edit failed")
@@ -310,11 +412,11 @@ def _outfit_frame_positions(count: int) -> list[int]:
 
 
 def outfit_reference_for_plan(plan, fallback_frames=None):
-    """The outfit pictures for the whole run: OUTFIT_FRAMES frames spread over the first
-    timeline segment (even when only later segments run), so every segment gets the same
-    outfit, and a frame that shows only part of it (close-up, odd angle) is covered by the
+    """Picture 2 for the whole run: OUTFIT_FRAMES frames spread over the first timeline
+    segment (even when only later segments run), side by side in one picture, so every
+    segment gets the same outfit and a frame that shows only part of it is covered by the
     others. Built once per run and cached on the plan. Falls back to ``fallback_frames``
-    (this segment's clip) if segment 1 can't be read. Returns (list of images or None, note)."""
+    (this segment's clip) if segment 1 can't be read. Returns (image or None, note)."""
     cached = getattr(plan, "_outfit_reference", None)
     if cached is not None:
         return cached
@@ -333,7 +435,7 @@ def outfit_reference_for_plan(plan, fallback_frames=None):
                     frames.append(fr[:1])
                     where.append(str(start + off))
     except Exception as exc:  # unreadable source: use this segment's own clip
-        log.warning("rv2v guide mode: could not read segment 1 for the outfit pictures (%s).", exc)
+        log.warning("rv2v guide mode: could not read segment 1 for the outfit picture (%s).", exc)
         frames, where = [], []
     if frames:
         note_where = f"timeline frames {', '.join(where)} (segment 1)"
@@ -341,10 +443,10 @@ def outfit_reference_for_plan(plan, fallback_frames=None):
         note_where = "this segment (segment 1 unreadable)"
         if fallback_frames is not None and int(fallback_frames.shape[0]) > 0:
             frames = [fallback_frames[i:i + 1] for i in _outfit_frame_positions(int(fallback_frames.shape[0]))]
-    imgs, note = outfit_reference_from_frames(frames)
-    if imgs:
-        note = f"{len(imgs)} outfit pictures from {note_where}: {note}"
-    result = (imgs or None, note)
+    img, note = outfit_reference_from_frames(frames)
+    if img is not None:
+        note = f"Picture 2 = {len(frames)} frames side by side from {note_where}: {note}"
+    result = (img, note)
     try:
         plan._outfit_reference = result
     except Exception:
@@ -353,17 +455,32 @@ def outfit_reference_for_plan(plan, fallback_frames=None):
 
 
 def outfit_reference_from_frames(frames):
-    """Each frame cut out on grey (like the character picture) with the face greyed out,
-    used as the outfit pictures when Change clothes is off. Returns (list of images, note)."""
+    """The frames as they are (like the workflow's video frame), faces greyed out so no
+    identity leaks, scaled to one height and put side by side with a grey gap.
+    Returns (image [1,H,W,3] or None, note)."""
+    import comfy.utils
+    import torch
+
     if not frames:
-        return [], "no source frame for the outfit picture"
-    imgs, notes = [], []
+        return None, "no source frame for the outfit picture"
+    tiles, notes = [], []
     for fr in frames:
-        img, note = prepare_guide_ref(fr[:1], cutout=True)
-        img, face_note = _blank_faces(img)
-        imgs.append(img)
+        img = fr[:1, :, :, :3].float()
+        if float(img.detach().max()) > 1.5:
+            img = img / 255.0
+        img, face_note = _blank_faces(img.clamp(0.0, 1.0))
+        h, w = int(img.shape[1]), int(img.shape[2])
+        nw = max(1, round(w * OUTFIT_STRIP_HEIGHT / h))
+        img = comfy.utils.common_upscale(img.movedim(-1, 1), nw, OUTFIT_STRIP_HEIGHT, "lanczos", "disabled").movedim(1, -1)
+        tiles.append(img.clamp(0.0, 1.0))
         notes.append(face_note)
-    return imgs, f"{note.split(',')[0]}, " + "; ".join(notes)
+    gap = torch.full((1, OUTFIT_STRIP_HEIGHT, 8, 3), REF_GREY, dtype=tiles[0].dtype, device=tiles[0].device)
+    parts = []
+    for i, t in enumerate(tiles):
+        if i:
+            parts.append(gap)
+        parts.append(t.to(gap.device))
+    return torch.cat(parts, dim=2), "; ".join(notes)
 
 # Official MiniMax H3 Head Swap LoRA prompt (minimax_h3_head_swap_v1.0_r32), copied from the
 # author's workflow. It keeps the literal <Video 1> text: unlike body_swap, this LoRA was trained

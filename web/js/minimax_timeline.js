@@ -115,6 +115,7 @@ import {
     bindSegmentLoraEvents,
     bindSegmentLoraRefs,
     createLoraSection,
+    loraNames,
     normalizeLoraRows,
     renderSegmentLoras,
     segmentLoraTemplate,
@@ -153,6 +154,33 @@ const GUIDE_KEEP_CLOTHES_PROMPT = "body_swap: subject_definitions: <Subject 1> i
 // Previous keep-clothes prompt (no outfit picture); still recognised when toggling.
 const GUIDE_KEEP_CLOTHES_PROMPT_V1 = "body_swap: subject_definitions: <Subject 1> is the character shown in <Picture 1>, whose identity, face, head, hair or fur, skin, body shape and proportions define the character in the target video. The guide video provides the scene and the performance: its background, environment, lighting, camera, framing, clothing, body pose, hand and arm movement, head rotation, gaze direction, lip movement and facial expression, frame by frame; only the main subject of the guide video is replaced: its face, hair and body become <Subject 1>, and the clothing stays exactly as in the guide video.  summary: [video generation + reference] Replace the guide subject with <Subject 1>, keeping the scene, camera, clothing and the complete motion and performance of the guide video.  detailed_description: [Shot 1] <Subject 1> takes the exact place of the guide subject and moves with the same timing, body pose, gestures, head motion, gaze, speech and facial expressions, while keeping the complete identity from <Picture 1>: facial structure, hair or fur, skin and body shape stay stable in every frame. The clothing, background, lighting, colors and camera of the guide video are preserved. Prevent identity drift, texture crawling and flicker.";
 const GUIDE_HEAD_SWAP_PROMPT = "head_swap:\n\nsubject_definitions:\n\n<Subject 1> is the reference head identity from <Picture 1>, including the complete head, facial identity, facial structure, head shape, hairstyle, hairline, skin appearance, proportions, and all distinctive visual features.\n\nFacial details of <Subject 1>:\n\n\n<Subject 2> is the original person in <Video 1>, whose body, neck, clothing, pose, physical proportions below the head, actions, motion, timing, and interaction with the environment must remain unchanged.\n\n<Video 1> is the source video for the target video edit, providing the original body performance, motion, camera movement, framing, timing, lighting, environment, scene composition, and temporal structure.\n\nsummary:\n\n[video editing + reference generation]\n\nThe target video is an edited version of <Video 1>. Replace only the entire head of <Subject 2> with the reference head identity defined by <Subject 1> from <Picture 1>. Preserve the source video's body, clothing, performance, motion, camera behavior, environment, lighting, timing, and composition.\n\nretention_analysis:\n\n<Subject 1> (appears throughout the target video): attribute_transfer - the complete head identity from <Picture 1>, including facial identity, facial structure, hairstyle, head shape, proportions, skin appearance, and distinctive features, is transferred consistently onto the body of <Subject 2>.\n\n<Subject 2> (appears throughout the target video): partially_preserved - the original body, neck position, clothing, pose, motion, gestures, actions, and physical performance are preserved, while only the original head is replaced.\n\n<Video 1> (entire target timeline): partially_preserved - the original video timing, body motion, camera movement, framing, lighting, background, environment, scene composition, and temporal structure are preserved; only the subject's head appearance is modified.\n\ndetailed_description:\n\nPreserve <Video 1> as the complete temporal and compositional foundation of the target video. <Subject 2> retains the exact original body, clothing, pose, body proportions, movement, gestures, actions, speed, timing, and interaction with the environment.\n\nReplace only the entire original head of <Subject 2> with <Subject 1>, the reference head identity from <Picture 1>. Preserve the complete recognizable identity of <Subject 1>, including facial structure, skull and head shape, hairstyle, hairline, skin appearance, facial proportions, eyes, eyebrows, nose, mouth, jawline, ears, and distinctive identifying features.\n\nThe transferred head follows the original head motion and performance of <Subject 2> throughout <Video 1>, including head rotation, tilt, pitch, yaw, natural translation, facial orientation, gaze direction, and perspective changes. Maintain anatomically correct head scale and a seamless connection between the transferred head and the original neck.\n\nPreserve the lighting conditions of <Video 1> on the transferred head. The head naturally responds to changes in illumination, shadows, highlights, color temperature, exposure, depth of field, motion blur, occlusion, camera angle, and perspective while continuously maintaining the identity established by <Picture 1>.\n\nMaintain strong temporal consistency across every frame. The identity, facial geometry, hairstyle, head size, skin appearance, and distinguishing features of <Subject 1> remain stable during motion and viewpoint changes. Prevent identity drift, facial morphing, hairstyle changes, head-size fluctuations, geometry instability, texture crawling, temporal flickering, frame-to-frame inconsistency, or sudden changes in facial appearance.\n\nDo not alter the body, clothing, hands, pose, gestures, action, background, objects, environment, camera trajectory, framing, lens behavior, scene timing, or composition inherited from <Video 1>. The final result should appear as though <Subject 1>'s head naturally belonged to <Subject 2>'s body during the original recorded performance.\n\noverall_soundscape:\n\nPreserve the original audiovisual timing and visible action structure of <Video 1>. No visual modifications are made outside the head replacement.\n\nnon_diegetic_music:\nN/A";
+
+// "Outfit edit" (Change clothes off): the MiniMax H3 Image edit that dresses the character
+// in the video's clothes. Same defaults as director/rv2v_guide.py OUTFIT_EDIT_DEFAULTS.
+const OUTFIT_EDIT_DEFAULT_PROMPT = "Edit <Picture 1>: change only the clothes of the person in <Picture 1>. Keep that person exactly: face, hair, skin, body shape and proportions, and keep the pose, framing, lighting and background of <Picture 1>. Replace the complete outfit of <Picture 1> (top, bottom, legwear, footwear and accessories) with the complete outfit worn in <Picture 2> (the same outfit seen in several video frames side by side): the same top, the same bottom, the same legwear and the same footwear, each with the same type, cut, length, fit, colors, patterns and materials. Nothing of the old outfit of <Picture 1> remains. Take only the clothes from <Picture 2>, never their face, hair or body.";
+const OUTFIT_EDIT_DEFAULTS = {
+    prompt: OUTFIT_EDIT_DEFAULT_PROMPT,
+    loras: [],
+    trigger_mode: "append",
+    writer: { on: false, model: "", clip_type: "stable_diffusion", system: "" },
+    sampler: "lcm",
+    scheduler: "simple",
+    steps: 6,
+    cfg: 1.0,
+    longest_side: 3840,
+};
+function mergeOutfitEdit(raw) {
+    const out = JSON.parse(JSON.stringify(OUTFIT_EDIT_DEFAULTS));
+    if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+            if (k === "writer" && v && typeof v === "object") Object.assign(out.writer, v);
+            else if (v !== undefined && v !== null) out[k] = v;
+        }
+    }
+    if (!String(out.prompt || "").trim()) out.prompt = OUTFIT_EDIT_DEFAULT_PROMPT;
+    if (!Array.isArray(out.loras)) out.loras = [];
+    return out;
+}
 const HANDLE_PX = 14;
 /** Canvas-drawn run-select checkbox (not a DOM control). */
 const RUN_CHECK_SIZE = 14;
@@ -166,7 +194,6 @@ const CONT_JOINT_HIT_PAD = 5;
 const THUMB_MAX_W = 168;
 const THUMB_JPEG_Q = 0.55;
 const TIMELINE_SYNC_DEBOUNCE_MS = 500;
-const MAX_THUMBS_PER_SEGMENT = 20;
 const THUMB_PREFETCH_BATCH = 6;
 const DIRECTOR_MIN_WIDTH = 900;
 const COMFY_UPLOAD_SOFT_LIMIT = 95 * 1024 * 1024;
@@ -1068,6 +1095,16 @@ const STYLES = `
 .bd-modal-item:hover{background:#252525;color:#eee}
 .bd-modal-item.selected{background:#2a2a2a;border-color:#4fff8f;color:#fff}
 .bd-modal-actions{display:flex;gap:8px;justify-content:flex-end;flex-shrink:0}
+.bd-outfit-modal{max-width:720px}
+.bd-of-body{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:0;padding-right:2px}
+.bd-of-hint{color:#999;font-size:11px;line-height:1.45}
+.bd-of-label{color:#bbb;font-size:11px;font-weight:600}
+.bd-of-text{width:100%;box-sizing:border-box;background:#181818;border:1px solid #333;border-radius:4px;color:#eee;font-size:11px;line-height:1.45;padding:6px;resize:vertical;font-family:inherit}
+.bd-of-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bd-of-row .bd-select{max-width:none}
+.bd-of-num{width:70px;background:#181818;border:1px solid #333;border-radius:4px;color:#eee;padding:4px 6px;font-size:11px}
+.bd-of-lora{display:flex;gap:6px;align-items:center}
+.bd-of-lora .bd-select{flex:1;min-width:0}
 .bd-media-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .bd-media-head .bd-modal-title{flex:1;min-width:0;padding-top:4px}
 .bd-media-head-actions{display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
@@ -1490,6 +1527,24 @@ function formatUploadError(err) {
     const msg = String(err?.message || err);
     if (isUploadSizeError(err)) return t("upload.sizeLimitDetail");
     return msg;
+}
+
+// ComfyUI catches wheel events over nodes (Vue nodes: in the capture phase, Ctrl+wheel always)
+// and sends them to the graph canvas, so a wheel listener on the timeline never fires. This
+// window capture listener runs first and hands wheel over a Director timeline to its editor.
+let _timelineWheelRouterInstalled = false;
+function installTimelineWheelRouter() {
+    if (_timelineWheelRouterInstalled) return;
+    _timelineWheelRouterInstalled = true;
+    window.addEventListener("wheel", (e) => {
+        const vp = e.target?.closest?.(".bd-viewport");
+        const ed = vp?._mmxEditor;
+        if (!ed || !vp.isConnected) return;
+        if (ed._onTimelineWheel(e)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, { capture: true, passive: false });
 }
 
 function pickRulerMajorStepSec(pxPerSec) {
@@ -2171,6 +2226,8 @@ function parseTimeline(raw, totalFrames, fps) {
             sourceAsGuide: data.output?.sourceAsGuide === true || data.output?.source_as_guide === true,
             swapClothes: (data.output?.swapClothes ?? data.output?.swap_clothes) !== false,
             swapType: (data.output?.swapType ?? data.output?.swap_type) === "head" ? "head" : "body",
+            outfitEdit: data.output?.outfitEdit && typeof data.output.outfitEdit === "object"
+                ? data.output.outfitEdit : undefined,
         });
         if (data.output.remakeEnabled && (remakeAudioRestore === "generate" || remakeAudioRestore === "source" || remakeAudioRestore === "mute")) {
             data.output._remakeAudioRestore = normalizeAudioMode(remakeAudioRestore);
@@ -3048,6 +3105,7 @@ class MiniMaxH3DirectorEditor {
                             <input type="checkbox" data-r="guide-clothes">
                             <span data-i18n="output.swapClothes.label">换衣服</span>
                         </label>
+                        <button type="button" class="hidden" data-r="outfit-edit-btn" data-i18n="output.outfitEdit.button" data-i18n-title="tooltip.outfitEdit" style="height:100%;margin:0;padding:0 8px;border:none;border-left:1px solid rgba(79,255,143,.4);border-radius:0;background:transparent;color:#d7ffe6;font-size:11px;cursor:pointer">换装设置…</button>
                     </span>
                     <span class="bd-video-tag" data-r="video-name" data-i18n="toolbar.noVideo">未上传视频</span>
                 </div>
@@ -3548,6 +3606,8 @@ class MiniMaxH3DirectorEditor {
         this.guideEnabledCb = this.root.querySelector('[data-r="guide-enabled"]');
         this.guideClothesWrap = this.root.querySelector('[data-r="guide-clothes-wrap"]');
         this.guideSwapType = this.root.querySelector('[data-r="guide-swap-type"]');
+        this.outfitEditBtn = this.root.querySelector('[data-r="outfit-edit-btn"]');
+        if (this.outfitEditBtn) this.outfitEditBtn.onclick = () => this.openOutfitEditDialog();
         this.guideClothesCb = this.root.querySelector('[data-r="guide-clothes"]');
         this.outHint = this.root.querySelector('[data-r="out-hint"]');
         this.outMode = this.root.querySelector('[data-r="out-mode"]');
@@ -3737,8 +3797,8 @@ class MiniMaxH3DirectorEditor {
             });
         }
         if (this.zoomSlider) {
-            const zoomMin = () => Number(this.zoomSlider.min) || 1;
-            const zoomMax = () => Number(this.zoomSlider.max) || 10;
+            const zoomMin = () => { const v = Number(this.zoomSlider.min); return Number.isFinite(v) ? v : 0; };
+            const zoomMax = () => Number(this.zoomSlider.max) || 1000;
             const applySliderZoom = () => {
                 this.setTimelineZoom(this._sliderToZoom(clamp(+this.zoomSlider.value, zoomMin(), zoomMax())));
             };
@@ -3786,24 +3846,11 @@ class MiniMaxH3DirectorEditor {
             }, true);
             this.zoomSlider.addEventListener("wheel", (e) => e.stopPropagation(), true);
         }
-        this.viewport?.addEventListener("wheel", (e) => {
-            if (e.ctrlKey || e.metaKey) {
-                // Ctrl+wheel: zoom the timeline around the mouse (not the ComfyUI canvas).
-                e.preventDefault();
-                e.stopPropagation();
-                this.setTimelineZoom(this.getTimelineZoom() * Math.exp(-e.deltaY * 0.0015), e.clientX);
-                return;
-            }
-            if (this.getTimelineZoom() <= 1) return;
-            // Zoomed: the wheel (or trackpad sideways swipe) moves the window left / right.
-            e.preventDefault();
-            e.stopPropagation();
-            const v = this._getViewRange();
-            if (!v) return;
-            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-            const width = this.getLayoutWidth() || 1;
-            this.panTimeline((delta / width) * (v.end - v.start));
-        }, { passive: false });
+        // Wheel over the timeline is routed here by a window-level listener (see
+        // installTimelineWheelRouter): ComfyUI sends wheel over nodes to the graph canvas
+        // before a listener on the timeline itself would see it.
+        if (this.viewport) this.viewport._mmxEditor = this;
+        installTimelineWheelRouter();
         if (this.runSelectAllCb) {
             this.runSelectAllCb.onchange = (e) => {
                 stopDomEvent(e);
@@ -3977,6 +4024,7 @@ class MiniMaxH3DirectorEditor {
             this.guideClothesCb.onchange = () => {
                 const on = !!this.guideClothesCb.checked;
                 this.onOutputField("swapClothes", on);
+                this.syncRemakeChrome?.();
                 this.syncGuideDefaultPrompt(on);
             };
         }
@@ -7363,6 +7411,7 @@ class MiniMaxH3DirectorEditor {
         if (this.guideSwapType) this.guideSwapType.value = head ? "head" : "body";
         this.guideClothesWrap?.classList.toggle("hidden", !guideOn || head);
         if (this.guideClothesCb) this.guideClothesCb.checked = this.timeline?.output?.swapClothes !== false;
+        this.outfitEditBtn?.classList.toggle("hidden", !guideOn || head || this.timeline?.output?.swapClothes !== false);
     }
 
     onOutputField(key, value) {
@@ -7437,6 +7486,9 @@ class MiniMaxH3DirectorEditor {
             this.timeline.output.swapClothes = !!value;
         } else if (key === "swapType") {
             this.timeline.output.swapType = value === "head" ? "head" : "body";
+        } else if (key === "outfitEdit") {
+            if (value && typeof value === "object") this.timeline.output.outfitEdit = value;
+            else delete this.timeline.output.outfitEdit;
         } else if (key === "continuityEnabled") {
             this.timeline.output.continuityEnabled = !!value;
         } else if (key === "continuityOverlapFrames") {
@@ -8589,6 +8641,141 @@ class MiniMaxH3DirectorEditor {
         });
     }
 
+    /** "Outfit edit" dialog: every setting of the H3 Image edit that runs when Change clothes is off. */
+    async openOutfitEditDialog() {
+        const cur = mergeOutfitEdit(this.timeline?.output?.outfitEdit);
+        const objectInfo = (node) => api.fetchApi(`/object_info/${node}`)
+            .then((r) => r.json()).then((j) => j?.[node]?.input?.required || {}).catch(() => ({}));
+        const [loraList, clipInfo, ksInfo] = await Promise.all([loraNames(), objectInfo("CLIPLoader"), objectInfo("KSampler")]);
+        const encoders = clipInfo?.clip_name?.[0] || [];
+        const samplers = ksInfo?.sampler_name?.[0] || ["lcm", "euler"];
+        const schedulers = ksInfo?.scheduler?.[0] || ["simple"];
+        this._closeBdModal();
+
+        const overlay = document.createElement("div");
+        overlay.className = "bd-modal-overlay";
+        const panel = document.createElement("div");
+        panel.className = "bd-modal bd-outfit-modal";
+        panel.innerHTML = `
+            <div class="bd-modal-title" data-i18n="outfitEdit.title"></div>
+            <div class="bd-of-body">
+                <div class="bd-of-hint" data-i18n="outfitEdit.hint"></div>
+                <div class="bd-of-label" data-i18n="outfitEdit.prompt"></div>
+                <textarea class="bd-of-text" data-f="prompt" rows="7"></textarea>
+                <div class="bd-of-row"><span class="bd-of-label" data-i18n="outfitEdit.loras"></span>
+                    <button type="button" class="bd-btn" data-f="add-lora" data-i18n="outfitEdit.addLora"></button></div>
+                <div data-f="loras" style="display:flex;flex-direction:column;gap:4px"></div>
+                <label class="bd-of-row"><input type="checkbox" data-f="writer-on">
+                    <span class="bd-of-label" data-i18n="outfitEdit.writer"></span></label>
+                <div class="bd-of-row"><span class="bd-of-label" data-i18n="outfitEdit.writerModel"></span>
+                    <select class="bd-select" data-f="writer-model" style="flex:1"></select></div>
+                <div class="bd-of-label" data-i18n="outfitEdit.system"></div>
+                <textarea class="bd-of-text" data-f="writer-system" rows="6"></textarea>
+                <div class="bd-of-row">
+                    <span class="bd-of-label" data-i18n="outfitEdit.sampler"></span><select class="bd-select" data-f="sampler"></select>
+                    <span class="bd-of-label" data-i18n="outfitEdit.scheduler"></span><select class="bd-select" data-f="scheduler"></select>
+                    <span class="bd-of-label" data-i18n="outfitEdit.steps"></span><input type="number" class="bd-of-num" data-f="steps" min="1" max="100" step="1">
+                    <span class="bd-of-label" data-i18n="outfitEdit.longestSide"></span><input type="number" class="bd-of-num" data-f="longest" min="512" max="8192" step="32">
+                </div>
+            </div>
+            <div class="bd-modal-actions">
+                <button type="button" class="bd-btn" data-f="reset" data-i18n="outfitEdit.reset"></button>
+                <span style="flex:1"></span>
+                <button type="button" class="bd-btn" data-f="cancel" data-i18n="dialog.cancel"></button>
+                <button type="button" class="bd-btn bd-btn-primary" data-f="save" data-i18n="outfitEdit.save"></button>
+            </div>`;
+        for (const el of panel.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+        const f = (name) => panel.querySelector(`[data-f="${name}"]`);
+        const fillSelect = (sel, names, value, withNone) => {
+            sel.innerHTML = "";
+            const list = [...names];
+            if (value && !list.includes(value)) list.unshift(value);
+            if (withNone) {
+                const o = document.createElement("option");
+                o.value = "";
+                o.textContent = t("outfitEdit.none");
+                sel.appendChild(o);
+            }
+            for (const n of list) {
+                const o = document.createElement("option");
+                o.value = n;
+                o.textContent = n;
+                sel.appendChild(o);
+            }
+            sel.value = value || "";
+        };
+        const loraBox = f("loras");
+        const addLoraRow = (item = {}) => {
+            const row = document.createElement("div");
+            row.className = "bd-of-lora";
+            row.innerHTML = `<input type="checkbox" data-l="on"><select class="bd-select" data-l="name"></select>
+                <input type="number" class="bd-of-num" data-l="strength" min="-5" max="5" step="0.05">
+                <button type="button" class="bd-btn" data-l="del">✕</button>`;
+            row.querySelector('[data-l="on"]').checked = item.active !== false && item.on !== false;
+            fillSelect(row.querySelector('[data-l="name"]'), loraList, item.name || loraList[0] || "", false);
+            row.querySelector('[data-l="strength"]').value = String(item.strength ?? 1);
+            row.querySelector('[data-l="del"]').onclick = () => row.remove();
+            loraBox.appendChild(row);
+        };
+        const fill = (v) => {
+            f("prompt").value = v.prompt || "";
+            loraBox.innerHTML = "";
+            for (const item of v.loras || []) addLoraRow(item);
+            f("writer-on").checked = !!v.writer?.on;
+            fillSelect(f("writer-model"), encoders, v.writer?.model || "", true);
+            f("writer-system").value = v.writer?.system || "";
+            fillSelect(f("sampler"), samplers, v.sampler || "lcm", false);
+            fillSelect(f("scheduler"), schedulers, v.scheduler || "simple", false);
+            f("steps").value = String(v.steps ?? 6);
+            f("longest").value = String(v.longest_side ?? 3840);
+        };
+        fill(cur);
+        f("add-lora").onclick = () => addLoraRow({});
+        f("reset").onclick = () => fill(mergeOutfitEdit(null));
+        const close = () => this._closeBdModal();
+        f("cancel").onclick = close;
+        f("save").onclick = () => {
+            const loras = [...loraBox.querySelectorAll(".bd-of-lora")].map((row) => ({
+                name: row.querySelector('[data-l="name"]').value,
+                strength: Number(row.querySelector('[data-l="strength"]').value) || 0,
+                active: row.querySelector('[data-l="on"]').checked,
+            })).filter((l) => l.name);
+            const value = {
+                ...cur,
+                prompt: f("prompt").value,
+                loras,
+                writer: { ...cur.writer, on: f("writer-on").checked, model: f("writer-model").value, system: f("writer-system").value },
+                sampler: f("sampler").value,
+                scheduler: f("scheduler").value,
+                steps: Math.max(1, Math.round(Number(f("steps").value) || 6)),
+                longest_side: Math.max(512, Math.round(Number(f("longest").value) || 3840)),
+            };
+            close();
+            this.onOutputField("outfitEdit", value);
+        };
+        // Typing in the dialog must not trigger the timeline's keys (S, Delete, +, -, 0 ...).
+        for (const type of ["keydown", "keyup", "keypress"]) panel.addEventListener(type, (e) => e.stopPropagation());
+        panel.onclick = (e) => e.stopPropagation();
+        this._modalKeyHandler = (e) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                close();
+            }
+        };
+        window.addEventListener("keydown", this._modalKeyHandler, true);
+        overlay.appendChild(panel);
+        // Over the whole window (the node can be taller than the screen, and its canvas
+        // transform would move a fixed overlay inside it).
+        overlay.style.cssText = "position:fixed;inset:0;z-index:10000;border-radius:0;"
+            + "font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;color:#e0e0e0;font-size:11px";
+        panel.style.maxHeight = "calc(100vh - 40px)";
+        overlay.onclick = (e) => { if (e.target === overlay) close(); };
+        document.body.appendChild(overlay);
+        this._modalEl = overlay;
+        f("prompt").focus();
+    }
+
     pickLocalFile(accept = "") {
         return new Promise((resolve) => {
             const input = document.createElement("input");
@@ -9601,6 +9788,23 @@ class MiniMaxH3DirectorEditor {
         this._viewRange = { start, end: Math.min(total, start + len) };
         this.syncTimelineZoomUI();
         this.scheduleRender();
+    }
+
+    /** Wheel over the timeline. Ctrl/Cmd+wheel zooms around the mouse; while zoomed, the wheel
+     *  (or a sideways trackpad swipe) moves the window. Returns true when the wheel was used. */
+    _onTimelineWheel(e) {
+        if (e.ctrlKey || e.metaKey) {
+            const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+            this.setTimelineZoom(this.getTimelineZoom() * Math.exp(-dy * 0.0015), e.clientX);
+            return true;
+        }
+        const v = this._getViewRange();
+        if (!v) return false;
+        let delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (e.deltaMode === 1) delta *= 16;
+        const width = this.getLayoutWidth() || 1;
+        this.panTimeline((delta / width) * (v.end - v.start));
+        return true;
     }
 
     /** Move the zoomed window by ``frames`` (positive = later). */
@@ -11539,21 +11743,35 @@ class MiniMaxH3DirectorEditor {
             ctx.restore();
             return;
         }
-        const thumbW = Math.max(32, pxWidth / Math.max(1, Math.min(MAX_THUMBS_PER_SEGMENT, Math.ceil(seg.length / 4))));
-        const step = Math.max(1, Math.floor(seg.length / Math.max(1, Math.ceil(pxWidth / thumbW))));
-        let drawn = 0;
-        for (let f = seg.start; f < seg.start + seg.length && drawn < MAX_THUMBS_PER_SEGMENT; f += step, drawn++) {
-            this._queueThumbPrefetch(f);
-            const img = this.getFrameImage(f);
-            const tx = startX + ((f - seg.start) / seg.length) * pxWidth;
-            if (img?.naturalWidth) {
-                const ratio = img.naturalWidth / img.naturalHeight;
-                let dw = thumbW, dh = thumbW / ratio;
-                if (dh > h - 2) { dh = h - 2; dw = dh * ratio; }
-                ctx.drawImage(img, tx, y0 + (h - dh) / 2, dw, dh);
-            } else {
-                ctx.fillStyle = "#333";
-                ctx.fillRect(tx, y0 + 2, Math.max(8, thumbW * 0.6), h - 4);
+        // Continuous filmstrip over the part of the segment that is on screen: one tile per
+        // slot (track height x video aspect), each showing the frame under its centre. Works the
+        // same at any zoom; tiles are anchored to the segment start so they don't swim when panning.
+        const viewW = this.getLayoutWidth() || pxWidth;
+        const visL = Math.max(startX, 0);
+        const visR = Math.min(startX + pxWidth, viewW);
+        if (visR > visL && seg.length > 0) {
+            const vid = this.timeline?.video;
+            const probe = this.getFrameImage(seg.start);
+            const ratio = probe?.naturalWidth
+                ? probe.naturalWidth / probe.naturalHeight
+                : (vid?.width > 0 && vid?.height > 0 ? vid.width / vid.height : 16 / 9);
+            const tileH = h - 2;
+            const tileW = Math.max(12, tileH * ratio);
+            const first = Math.max(0, Math.floor((visL - startX) / tileW));
+            const last = Math.ceil((visR - startX) / tileW);
+            const segEnd = seg.start + seg.length - 1;
+            for (let k = first; k < last; k++) {
+                const tx = startX + k * tileW;
+                const cx = Math.min(tx + tileW / 2, startX + pxWidth - 0.5);
+                const f = clamp(Math.floor(seg.start + ((cx - startX) / pxWidth) * seg.length), seg.start, segEnd);
+                this._queueThumbPrefetch(f);
+                const img = this.getFrameImage(f);
+                if (img?.naturalWidth) {
+                    ctx.drawImage(img, tx, y0 + 1, tileW, tileH);
+                } else {
+                    ctx.fillStyle = "#2a2a2a";
+                    ctx.fillRect(tx + 1, y0 + 2, tileW - 2, h - 4);
+                }
             }
         }
         ctx.restore();
@@ -11658,7 +11876,11 @@ class MiniMaxH3DirectorEditor {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         let label = prompt;
-        const maxW = pxWidth - 10;
+        const viewW = this.getLayoutWidth() || pxWidth;
+        const visL = Math.max(startX, 0);
+        const visR = Math.min(startX + pxWidth, viewW);
+        if (visR - visL < 24) { ctx.restore(); return; }
+        const maxW = visR - visL - 10;
         if (ctx.measureText(label).width > maxW) {
             // Estimate truncation first — avoids O(n) measureText on long prompts.
             const fullW = ctx.measureText(label).width;
@@ -11670,7 +11892,7 @@ class MiniMaxH3DirectorEditor {
             }
             label += "…";
         }
-        ctx.fillText(label, startX + pxWidth / 2, overlayY + overlayH / 2);
+        ctx.fillText(label, (visL + visR) / 2, overlayY + overlayH / 2);
         ctx.restore();
     }
 
@@ -11770,6 +11992,30 @@ class MiniMaxH3DirectorEditor {
                 if (x - tw - 2 >= 2) this.ctx.fillText(label, x - tw - 2, 11);
             } else {
                 this.ctx.fillText(label, x + 3, 11);
+            }
+        }
+        // Zoomed in past whole seconds: frame marks under the seconds, labelled with the
+        // frame number the Frame box uses (1-based), so a split can be put on an exact frame.
+        if (viewR && !this.isFl2vMode()) {
+            const pxPerFrame = width / Math.max(1, viewR.end - viewR.start);
+            if (pxPerFrame * (1 / secPerFrame) >= 160) {
+                const step = [1, 2, 3, 5, 10, 15, 30].find((n) => n * pxPerFrame >= 34) || 30;
+                this.ctx.font = "10px sans-serif";
+                const f0 = Math.max(0, Math.floor(viewR.start));
+                const f1 = Math.min(total, Math.ceil(viewR.end));
+                for (let f = f0; f <= f1; f++) {
+                    const x = this.frameToX(f, width);
+                    if (pxPerFrame >= 5) {
+                        this.ctx.fillStyle = "#4a4a4a";
+                        this.ctx.fillRect(x, RULER_H - 3, 1, 3);
+                    }
+                    if ((f + 1) % step === 0 && f < total) {
+                        this.ctx.fillStyle = "#b8d8c4";
+                        this.ctx.fillRect(x, RULER_H - 5, 1, 5);
+                        this.ctx.fillText(String(f + 1), x + 2, RULER_H - 2);
+                    }
+                }
+                this.ctx.font = "10px sans-serif";
             }
         }
         // Sample-window end marker on ruler (overflow hatch drawn after segments).
