@@ -616,6 +616,18 @@ async def minimax_clear_segment_cache(request):
         return web.Response(status=500, text=str(exc))
 
 
+async def minimax_outfit_edit_result(request):
+    """Latest outfit edit (or ?key=...): edited picture, Picture 2 and the prompt sent to the model."""
+    try:
+        from .rv2v_guide import outfit_edit_info
+
+        info = outfit_edit_info(request.rel_url.query.get("key") or None)
+        return web.json_response(info or {})
+    except Exception as exc:
+        log.warning("MiniMax H3 Director outfit edit result failed: %s", exc)
+        return web.Response(status=500, text=str(exc))
+
+
 def _register_route(routes, method: str, path: str, handler) -> None:
     if hasattr(routes, "add_route"):
         routes.add_route(method, path, handler)
@@ -655,6 +667,7 @@ def register_routes() -> bool:
     _register_route(routes, "POST", "/minimax/director/probe_video", minimax_probe_video)
     _register_route(routes, "GET", "/minimax/director/probe_video", minimax_probe_video)
     _register_route(routes, "GET", "/minimax/director/list_input_media", minimax_list_input_media)
+    _register_route(routes, "GET", "/minimax/director/outfit_edit", minimax_outfit_edit_result)
     _register_route(routes, "POST", "/minimax/director/detect_shots", minimax_detect_shots)
     _register_route(
         routes,

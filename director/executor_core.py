@@ -1127,6 +1127,7 @@ def execute_director_plan_core(
                     first_key = next(iter(ref_images))
                     edited, edit_note = outfit_edit_for_plan(
                         plan, clip, ref_images[first_key][:1], fallback_frames=clip_frames,
+                        node_id=progress_node_id,
                     )
                     if edited is not None:
                         ref_images = dict(ref_images)

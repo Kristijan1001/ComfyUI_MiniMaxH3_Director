@@ -157,7 +157,7 @@ const GUIDE_HEAD_SWAP_PROMPT = "head_swap:\n\nsubject_definitions:\n\n<Subject 1
 
 // "Outfit edit" (Change clothes off): the MiniMax H3 Image edit that dresses the character
 // in the video's clothes. Same defaults as director/rv2v_guide.py OUTFIT_EDIT_DEFAULTS.
-const OUTFIT_EDIT_DEFAULT_PROMPT = "Edit <Picture 1>: change only the clothes of the person in <Picture 1>. Keep that person exactly: face, hair, skin, body shape and proportions, and keep the pose, framing, lighting and background of <Picture 1>. Replace the complete outfit of <Picture 1> (top, bottom, legwear, footwear and accessories) with the complete outfit worn in <Picture 2> (the same outfit seen in several video frames side by side): the same top, the same bottom, the same legwear and the same footwear, each with the same type, cut, length, fit, colors, patterns and materials. Nothing of the old outfit of <Picture 1> remains. Take only the clothes from <Picture 2>, never their face, hair or body.";
+const OUTFIT_EDIT_DEFAULT_PROMPT = "Edit <Picture 1>: change only the clothes of the person in <Picture 1>. Keep that person exactly: face, hair, skin, body shape and proportions, and keep the pose, framing, lighting and background of <Picture 1>. Replace the complete outfit of <Picture 1> (top, bottom, legwear, footwear and accessories) with the complete outfit worn in <Picture 2>: the same top, the same bottom, the same legwear and the same footwear, each with the same type, cut, length, fit, colors, patterns and materials. Nothing of the old outfit of <Picture 1> remains. Take only the clothes from <Picture 2>, never their face, hair or body.";
 const OUTFIT_EDIT_DEFAULTS = {
     prompt: OUTFIT_EDIT_DEFAULT_PROMPT,
     loras: [],
@@ -169,6 +169,12 @@ const OUTFIT_EDIT_DEFAULTS = {
     cfg: 1.0,
     longest_side: 3840,
 };
+function outfitEditViewUrl(ref, time) {
+    const params = new URLSearchParams({ filename: ref.filename, type: ref.type || "output" });
+    if (ref.subfolder) params.set("subfolder", ref.subfolder);
+    if (time) params.set("t", String(time));
+    return api.apiURL(`/view?${params.toString()}`);
+}
 function mergeOutfitEdit(raw) {
     const out = JSON.parse(JSON.stringify(OUTFIT_EDIT_DEFAULTS));
     if (raw && typeof raw === "object") {
@@ -1104,6 +1110,8 @@ const STYLES = `
 .bd-of-row .bd-select{max-width:none}
 .bd-of-num{width:70px;background:#181818;border:1px solid #333;border-radius:4px;color:#eee;padding:4px 6px;font-size:11px}
 .bd-of-lora{display:flex;gap:6px;align-items:center}
+.bd-of-result{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+.bd-of-result img{max-width:100%;border:1px solid #333;border-radius:4px;cursor:zoom-in;background:#111}
 .bd-of-lora .bd-select{flex:1;min-width:0}
 .bd-media-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .bd-media-head .bd-modal-title{flex:1;min-width:0;padding-top:4px}
@@ -3106,6 +3114,7 @@ class MiniMaxH3DirectorEditor {
                             <span data-i18n="output.swapClothes.label">换衣服</span>
                         </label>
                         <button type="button" class="hidden" data-r="outfit-edit-btn" data-i18n="output.outfitEdit.button" data-i18n-title="tooltip.outfitEdit" style="height:100%;margin:0;padding:0 8px;border:none;border-left:1px solid rgba(79,255,143,.4);border-radius:0;background:transparent;color:#d7ffe6;font-size:11px;cursor:pointer">换装设置…</button>
+                        <img class="hidden" data-r="outfit-edit-thumb" data-i18n-title="tooltip.outfitEditThumb" alt="" style="height:24px;width:auto;margin:0 4px;align-self:center;border-radius:3px;cursor:pointer;border:1px solid rgba(79,255,143,.6);background:#111">
                     </span>
                     <span class="bd-video-tag" data-r="video-name" data-i18n="toolbar.noVideo">未上传视频</span>
                 </div>
@@ -3608,6 +3617,8 @@ class MiniMaxH3DirectorEditor {
         this.guideSwapType = this.root.querySelector('[data-r="guide-swap-type"]');
         this.outfitEditBtn = this.root.querySelector('[data-r="outfit-edit-btn"]');
         if (this.outfitEditBtn) this.outfitEditBtn.onclick = () => this.openOutfitEditDialog();
+        this.outfitEditThumb = this.root.querySelector('[data-r="outfit-edit-thumb"]');
+        if (this.outfitEditThumb) this.outfitEditThumb.onclick = () => this.openOutfitEditDialog();
         this.guideClothesCb = this.root.querySelector('[data-r="guide-clothes"]');
         this.outHint = this.root.querySelector('[data-r="out-hint"]');
         this.outMode = this.root.querySelector('[data-r="out-mode"]');
@@ -7412,6 +7423,7 @@ class MiniMaxH3DirectorEditor {
         this.guideClothesWrap?.classList.toggle("hidden", !guideOn || head);
         if (this.guideClothesCb) this.guideClothesCb.checked = this.timeline?.output?.swapClothes !== false;
         this.outfitEditBtn?.classList.toggle("hidden", !guideOn || head || this.timeline?.output?.swapClothes !== false);
+        this.outfitEditThumb?.classList.toggle("hidden", !this._outfitEditResult || !!this.outfitEditBtn?.classList.contains("hidden"));
     }
 
     onOutputField(key, value) {
@@ -8641,6 +8653,15 @@ class MiniMaxH3DirectorEditor {
         });
     }
 
+    /** Outfit edit result from the server (event or the /outfit_edit route): thumbnail + dialog. */
+    setOutfitEditResult(info) {
+        if (!info?.key) return;
+        this._outfitEditResult = info;
+        if (this.outfitEditThumb) this.outfitEditThumb.src = outfitEditViewUrl(info.image, info.time);
+        this.syncRemakeChrome?.();
+        if (this._modalEl?.isConnected) this._outfitEditRender?.(info);
+    }
+
     /** "Outfit edit" dialog: every setting of the H3 Image edit that runs when Change clothes is off. */
     async openOutfitEditDialog() {
         const cur = mergeOutfitEdit(this.timeline?.output?.outfitEdit);
@@ -8660,6 +8681,8 @@ class MiniMaxH3DirectorEditor {
             <div class="bd-modal-title" data-i18n="outfitEdit.title"></div>
             <div class="bd-of-body">
                 <div class="bd-of-hint" data-i18n="outfitEdit.hint"></div>
+                <div class="bd-of-label" data-i18n="outfitEdit.lastResult"></div>
+                <div data-f="result"></div>
                 <div class="bd-of-label" data-i18n="outfitEdit.prompt"></div>
                 <textarea class="bd-of-text" data-f="prompt" rows="7"></textarea>
                 <div class="bd-of-row"><span class="bd-of-label" data-i18n="outfitEdit.loras"></span>
@@ -8730,6 +8753,53 @@ class MiniMaxH3DirectorEditor {
             f("longest").value = String(v.longest_side ?? 3840);
         };
         fill(cur);
+        const resultBox = f("result");
+        const renderResult = (info) => {
+            resultBox.innerHTML = "";
+            if (!info?.key) {
+                const p = document.createElement("div");
+                p.className = "bd-of-hint";
+                p.textContent = t("outfitEdit.noResult");
+                resultBox.appendChild(p);
+                return;
+            }
+            const row = document.createElement("div");
+            row.className = "bd-of-result";
+            const pic = (ref, maxH, title) => {
+                if (!ref?.filename) return;
+                const url = outfitEditViewUrl(ref, info.time);
+                const img = document.createElement("img");
+                img.src = url;
+                img.title = title;
+                img.style.maxHeight = `${maxH}px`;
+                img.onclick = () => window.open(url, "_blank");
+                row.appendChild(img);
+            };
+            pic(info.image, 320, t("outfitEdit.editedPicture"));
+            pic(info.picture2, 200, "Picture 2");
+            resultBox.appendChild(row);
+            const lab = document.createElement("div");
+            lab.className = "bd-of-row";
+            lab.innerHTML = `<span class="bd-of-label"></span><span style="flex:1"></span><button type="button" class="bd-btn"></button>`;
+            lab.querySelector(".bd-of-label").textContent = t("outfitEdit.sentPrompt");
+            const copyBtn = lab.querySelector("button");
+            copyBtn.textContent = t("outfitEdit.copy");
+            const ta = document.createElement("textarea");
+            ta.className = "bd-of-text";
+            ta.rows = 6;
+            ta.readOnly = true;
+            ta.value = info.prompt || t("outfitEdit.noPrompt");
+            copyBtn.onclick = () => navigator.clipboard?.writeText(ta.value);
+            resultBox.appendChild(lab);
+            resultBox.appendChild(ta);
+        };
+        this._outfitEditRender = renderResult;
+        renderResult(this._outfitEditResult);
+        if (!this._outfitEditResult) {
+            api.fetchApi("/minimax/director/outfit_edit", { cache: "no-store" })
+                .then((r) => r.json()).then((info) => { if (info?.key) this.setOutfitEditResult(info); })
+                .catch(() => {});
+        }
         f("add-lora").onclick = () => addLoraRow({});
         f("reset").onclick = () => fill(mergeOutfitEdit(null));
         const close = () => this._closeBdModal();
@@ -14530,6 +14600,13 @@ app.registerExtension({
 
         api.addEventListener("minimax_director_progress", ({ detail }) => {
             findDirectorNode(detail?.node_id)?._minimaxEditor?.setRunProgress?.(detail);
+        });
+
+        api.addEventListener("minimax_director_outfit_edit", ({ detail }) => {
+            const one = detail?.node_id ? findDirectorNode(detail.node_id) : null;
+            const graph = app.graph ?? app.canvas?.graph;
+            const nodes = one ? [one] : (graph?._nodes ?? []).filter((n) => n?._minimaxEditor);
+            for (const n of nodes) n._minimaxEditor?.setOutfitEditResult?.(detail);
         });
 
         api.addEventListener("minimax_director_preview", ({ detail }) => {
