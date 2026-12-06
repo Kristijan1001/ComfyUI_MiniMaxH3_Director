@@ -6715,9 +6715,10 @@ class MiniMaxH3DirectorEditor {
         const cur = norm(g.prompt);
         const known = [shortChange, shortKeep, GUIDE_SWAP_PROMPT, GUIDE_KEEP_CLOTHES_PROMPT, GUIDE_KEEP_CLOTHES_PROMPT_V1, GUIDE_HEAD_SWAP_PROMPT].map(norm);
         if (cur && !known.includes(cur)) return;
-        const next = this.timeline.output?.swapType === "head"
-            ? GUIDE_HEAD_SWAP_PROMPT
-            : (changeClothes ? GUIDE_SWAP_PROMPT : GUIDE_KEEP_CLOTHES_PROMPT);
+        // Character swap always uses the swap prompt: with Change clothes off the backend
+        // re-dresses Picture 1 in the video's clothes (H3 Image edit) instead of changing text.
+        void changeClothes;
+        const next = this.timeline.output?.swapType === "head" ? GUIDE_HEAD_SWAP_PROMPT : GUIDE_SWAP_PROMPT;
         if (g.prompt === next) return;
         g.prompt = next;
         if (this.globalPromptWidget) this.globalPromptWidget.value = next;

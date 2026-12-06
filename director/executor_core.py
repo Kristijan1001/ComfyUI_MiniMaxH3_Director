@@ -1103,39 +1103,44 @@ def execute_director_plan_core(
             # The source clip becomes the guide latent below, not a <Video 1> reference.
             ref_videos = None
             ref_video_audios = None
-            if ref_images:
-                from .rv2v_guide import is_head_swap_prompt, prepare_guide_ref
+            from .rv2v_guide import (
+                APP_SWAP_PROMPT,
+                KEEP_CLOTHES_PROMPT,
+                is_head_swap_prompt,
+                outfit_edit_for_plan,
+                prepare_guide_ref,
+            )
 
+            head_swap = is_head_swap_prompt(positive_prompt)
+            # Character swap with "Change clothes" off: re-dress the character picture in the
+            # guide video person's clothes with the MiniMax H3 Image edit model first. The swap
+            # LoRA then copies the whole look of that picture (body + those clothes) as trained.
+            if not bool(getattr(plan, "swap_clothes", True)) and not head_swap:
+                if " ".join(positive_prompt.split()) == " ".join(KEEP_CLOTHES_PROMPT.split()):
+                    # Older keep-clothes prompt points at an outfit <Picture 2> that is no longer sent.
+                    positive_prompt = APP_SWAP_PROMPT
+                    reports.append(
+                        f"Segment {ui_idx + 1}/{timeline_seg_total}: keep-clothes prompt -> character swap "
+                        "prompt (the clothes now come from the re-dressed Picture 1)"
+                    )
+                if ref_images:
+                    first_key = next(iter(ref_images))
+                    edited, edit_note = outfit_edit_for_plan(
+                        plan, clip, ref_images[first_key][:1], fallback_frames=clip_frames,
+                    )
+                    if edited is not None:
+                        ref_images = dict(ref_images)
+                        ref_images[first_key] = edited
+                    reports.append(f"Segment {ui_idx + 1}/{timeline_seg_total}: {first_key} {edit_note}")
+            if ref_images:
                 # Head swap sends the head photo unchanged (official workflow); body swap cuts out.
-                cutout = not is_head_swap_prompt(positive_prompt)
                 prepared = {}
                 for key, tensor in ref_images.items():
-                    prepared[key], ref_note = prepare_guide_ref(tensor, cutout=cutout)
+                    prepared[key], ref_note = prepare_guide_ref(tensor, cutout=not head_swap)
                     reports.append(
                         f"Segment {ui_idx + 1}/{timeline_seg_total}: {key} {ref_note}"
                     )
                 ref_images = prepared
-            # Character swap with "Change clothes" off: add the guide video person's outfit as
-            # the next picture, so the swap LoRA copies that outfit instead of <Picture 1>'s.
-            from .rv2v_guide import OUTFIT_PICTURE_TAG, is_head_swap_prompt, outfit_reference_for_plan
-
-            if (
-                not bool(getattr(plan, "swap_clothes", True))
-                and not is_head_swap_prompt(positive_prompt)
-                and OUTFIT_PICTURE_TAG in positive_prompt
-            ):
-                # One outfit picture for the whole run (segment 1), same for every segment.
-                outfit, outfit_note = outfit_reference_for_plan(plan, fallback_frames=clip_frames)
-                if outfit is not None:
-                    ref_images = dict(ref_images or {})
-                    used = [int(k.rsplit("_", 1)[-1]) for k in ref_images if k.rsplit("_", 1)[-1].isdigit()]
-                    ref_images[f"ref_image_{(max(used) + 1) if used else 0}"] = outfit
-                    picture_n = len(ref_images)  # pictures are numbered in input order
-                    if picture_n != 2:
-                        positive_prompt = positive_prompt.replace(OUTFIT_PICTURE_TAG, f"<Picture {picture_n}>")
-                    reports.append(
-                        f"Segment {ui_idx + 1}/{timeline_seg_total}: <Picture {picture_n}> = {outfit_note}"
-                    )
 
         # i2v with an explicit new start image = fresh anchor (skip motion context).
         # fl2v keeps last_frame when continuity is on; first_frame yields to context head.

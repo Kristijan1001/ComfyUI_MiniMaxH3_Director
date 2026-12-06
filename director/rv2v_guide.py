@@ -154,6 +154,125 @@ def _blank_faces(img):
     return out, f"face removed ({len(boxes)})"
 
 
+# ── Keep the video's clothes: pre-edit the character picture with MiniMax H3 Image ──
+# The Character Swap LoRA copies the whole look of the character picture, clothes
+# included. So when "Change clothes" is off, the character picture is first re-dressed
+# with the MiniMax H3 Image edit model (Picture 1 = character, Picture 2 = the outfit
+# picture from the video, face greyed out), and that edited picture becomes the character
+# reference for the video swap. Settings follow the H3 Image edit workflow: 6 steps,
+# euler + simple, CFG 1, negative = Conditioning Zero Out. The result is cached on disk
+# per character + outfit picture, so it runs once, not every run.
+IMAGE_EDIT_UNET_HINT = "minimax_h3_image_pruned"
+IMAGE_EDIT_VAE_HINT = "minimax_h3_image_vae"
+IMAGE_EDIT_STEPS = 6
+OUTFIT_EDIT_PROMPT = (
+    "Edit <Picture 1>. The person in the finished image is the woman from <Picture 1>: keep her face, "
+    "hair, skin, body shape and proportions exactly as in <Picture 1>. Dress her in exactly the clothing "
+    "worn by the person in <Picture 2>, with the same garments, colors, materials and the same coverage "
+    "as in <Picture 2>; take nothing else from <Picture 2>. Keep the pose, framing, lighting and "
+    "background of <Picture 1>."
+)
+
+
+def _find_model_file(folder: str, hint: str) -> str | None:
+    import folder_paths
+
+    try:
+        names = folder_paths.get_filename_list(folder)
+    except Exception:
+        return None
+    hits = [n for n in names if hint in n.replace("\\", "/").lower()]
+    return sorted(hits, key=len)[0] if hits else None
+
+
+def _image_key(*images) -> str:
+    import hashlib
+
+    h = hashlib.sha1()
+    for img in images:
+        small = img[:1, ::8, ::8, :3].detach().float().cpu().contiguous()
+        h.update(str(tuple(img.shape)).encode())
+        h.update(small.numpy().tobytes())
+    h.update(OUTFIT_EDIT_PROMPT.encode())
+    return h.hexdigest()[:20]
+
+
+def outfit_edit_character(clip, character, outfit, seed: int = 0):
+    """Re-dress ``character`` [1,H,W,3] in the clothes of ``outfit`` [1,H,W,3] with the
+    MiniMax H3 Image edit model. Returns (image, note); (None, note) if it can't run."""
+    import os
+
+    import comfy.model_management
+    import folder_paths
+    import nodes
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
+
+    cache_dir = os.path.join(folder_paths.get_output_directory(), "minimax_seg_cache", "outfit_edit")
+    key = _image_key(character, outfit)
+    cache_path = os.path.join(cache_dir, f"{key}.png")
+    if os.path.isfile(cache_path):
+        arr = np.asarray(Image.open(cache_path).convert("RGB")).astype(np.float32) / 255.0
+        return torch.from_numpy(arr)[None], f"re-dressed with H3 Image edit (cached {key})"
+
+    unet_name = _find_model_file("diffusion_models", IMAGE_EDIT_UNET_HINT)
+    vae_name = _find_model_file("vae", IMAGE_EDIT_VAE_HINT)
+    if not unet_name or not vae_name:
+        return None, "H3 Image edit skipped (minimax_h3_image model or VAE not found)"
+    if clip is None:
+        return None, "H3 Image edit skipped (no text encoder)"
+
+    model = nodes.UNETLoader().load_unet(unet_name, "default")[0]
+    vae = nodes.VAELoader().load_vae(vae_name)[0]
+    try:
+        out = MiniMaxH3ImageConditioning.execute(
+            clip=clip, prompt=OUTFIT_EDIT_PROMPT, width=0, height=0, vae=vae,
+            images={"image_1": character[:1, :, :, :3], "image_2": outfit[:1, :, :, :3]},
+        )
+        args = out.args if hasattr(out, "args") else out
+        positive, latent = args[0], args[1]
+        negative = nodes.ConditioningZeroOut().zero_out(positive)[0]
+        samples = nodes.common_ksampler(
+            model, int(seed) & 0xFFFFFFFFFFFFFFFF, IMAGE_EDIT_STEPS, 1.0, "euler", "simple",
+            positive, negative, latent, denoise=1.0,
+        )[0]
+        image = nodes.VAEDecode().decode(vae, samples)[0][:1].float().clamp(0.0, 1.0).cpu()
+    finally:
+        del model, vae
+        comfy.model_management.unload_all_models()
+        comfy.model_management.soft_empty_cache()
+
+    os.makedirs(cache_dir, exist_ok=True)
+    Image.fromarray((image[0].numpy() * 255.0).round().astype(np.uint8)).save(cache_path)
+    log.info("rv2v guide mode: character re-dressed with H3 Image edit -> %s", cache_path)
+    return image, f"re-dressed with H3 Image edit ({int(image.shape[2])}x{int(image.shape[1])}, saved {key})"
+
+
+def outfit_edit_for_plan(plan, clip, character, fallback_frames=None):
+    """The re-dressed character for this run, built once and cached on the plan."""
+    cached = getattr(plan, "_outfit_edit", None)
+    if cached is not None:
+        return cached
+    outfit, outfit_note = outfit_reference_for_plan(plan, fallback_frames=fallback_frames)
+    if outfit is None:
+        result = (None, f"H3 Image edit skipped ({outfit_note})")
+    else:
+        try:
+            img, note = outfit_edit_character(clip, character, outfit, seed=getattr(plan, "sample_seed", 0) or 0)
+            result = (img, f"{note}; outfit from {outfit_note}")
+        except Exception as exc:
+            log.exception("rv2v guide mode: H3 Image edit failed")
+            result = (None, f"H3 Image edit failed ({exc.__class__.__name__}: {exc})")
+    try:
+        plan._outfit_edit = result
+    except Exception:
+        pass
+    return result
+
+
 def outfit_reference_for_plan(plan, fallback_frames=None):
     """One outfit picture for the whole run: the middle frame of the first timeline segment
     (even when only later segments run), so every segment gets the same outfit. Built once
