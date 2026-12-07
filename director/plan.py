@@ -404,6 +404,9 @@ def load_reference_tensor(ref: dict) -> torch.Tensor | None:
             if key:
                 _ref_image_cache_put(key, tensor)
             return tensor
+        if not ref.get("imageB64"):
+            # Was silently dropped before: a swap then ran with no picture at all.
+            log.warning("Reference picture missing on disk, skipped: %s", file_path)
 
     b64_str = ref.get("imageB64", "")
     if not b64_str:

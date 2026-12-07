@@ -1112,6 +1112,14 @@ def execute_director_plan_core(
             )
 
             head_swap = is_head_swap_prompt(positive_prompt)
+            if not ref_images:
+                raise ValueError(
+                    f"MiniMax H3 Director: segment {ui_idx + 1} is a "
+                    f"{'head' if head_swap else 'character'} swap (Source as guide) but has no "
+                    "reference picture. The picture files may have been moved or deleted (see the "
+                    "'Reference picture missing' lines in the log). Re-add the pictures and run again; "
+                    "without one the model invents a random person."
+                )
             # Character swap with "Change clothes" off: re-dress the character picture in the
             # guide video person's clothes with the MiniMax H3 Image edit model first. The swap
             # LoRA then copies the whole look of that picture (body + those clothes) as trained.
