@@ -336,9 +336,38 @@ class MiniMaxH3Director:
         clear_ram_between_segments=False,
         offload_segments_to_disk=False,
         save_group_videos=False,
+        auto_recover=False,
         **kwargs,
     ):
         del kwargs
+        from ..director import recovery
+
+        recovery_journal = recovery.begin_run(unique_id, bool(auto_recover))
+        try:
+            result = self._execute_run(
+                model, video_vae, audio_vae, clip, task_type, global_prompt, frame_rate, width, height,
+                ref_max_size, total_frames, timeline_data, unique_id, i2v_groups, r2v_groups,
+                semantic_bridge, selflift, refine, face_refine, sigmas, vsr, steps, sampler, scheduler,
+                cfg, seed, shift_video, shift_audio, clear_vram_between_segments, clear_vram_before_refine,
+                clear_vram_before_face_refine, clear_vram_before_decode, cache_frames_codec,
+                export_source_images, export_pre_face_refine, cache_name, clear_ram_between_segments,
+                offload_segments_to_disk, save_group_videos,
+            )
+        except BaseException as exc:
+            recovery.end_run(recovery_journal, exc)
+            raise
+        recovery.end_run(recovery_journal, None)
+        return result
+
+    def _execute_run(
+        self, model, video_vae, audio_vae, clip, task_type, global_prompt, frame_rate, width, height,
+        ref_max_size, total_frames, timeline_data, unique_id, i2v_groups, r2v_groups,
+        semantic_bridge, selflift, refine, face_refine, sigmas, vsr, steps, sampler, scheduler,
+        cfg, seed, shift_video, shift_audio, clear_vram_between_segments, clear_vram_before_refine,
+        clear_vram_before_face_refine, clear_vram_before_decode, cache_frames_codec,
+        export_source_images, export_pre_face_refine, cache_name, clear_ram_between_segments,
+        offload_segments_to_disk, save_group_videos,
+    ):
 
         plan = prepare_director_plan(
             timeline_data=timeline_data,

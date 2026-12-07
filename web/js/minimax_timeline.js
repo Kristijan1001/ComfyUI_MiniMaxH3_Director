@@ -583,6 +583,7 @@ const DIRECTOR_WIDGET_LABEL_KEYS = {
     save_group_videos: "widget.saveGroupVideos",
     rerun_when_done: "widget.rerunWhenDone",
     rerun_after_seconds: "widget.rerunAfterSeconds",
+    auto_recover: "widget.autoRecover",
     export_source_images: "widget.exportSourceImages",
     export_pre_face_refine: "widget.exportPreFaceRefine",
     control_after_generate: "widget.controlAfterGenerate",
@@ -601,6 +602,7 @@ const DIRECTOR_WIDGET_TOOLTIP_KEYS = {
     save_group_videos: "widget.tooltip.saveGroupVideos",
     rerun_when_done: "widget.tooltip.rerunWhenDone",
     rerun_after_seconds: "widget.tooltip.rerunAfterSeconds",
+    auto_recover: "widget.tooltip.autoRecover",
     export_source_images: "widget.tooltip.exportSourceImages",
     export_pre_face_refine: "widget.tooltip.exportPreFaceRefine",
 };
@@ -1891,6 +1893,7 @@ const PERF_WIDGET_ORDER = [
     "save_group_videos",
     "rerun_when_done",
     "rerun_after_seconds",
+    "auto_recover",
 ];
 
 function moveDirectorPerfWidgetsBeforeTimeline(node) {

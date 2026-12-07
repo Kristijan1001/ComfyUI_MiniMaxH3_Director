@@ -93,6 +93,12 @@ def report_director_progress(
     }
 
     try:
+        from .recovery import beat
+
+        beat()
+    except Exception:
+        pass
+    try:
         from server import PromptServer
 
         srv = PromptServer.instance
@@ -124,6 +130,12 @@ def report_director_segment_preview(
     total_steps: int | None = None,
     mime: str | None = None,
 ) -> None:
+    try:
+        from .recovery import beat
+
+        beat()
+    except Exception:
+        pass
     if not node_id or not image_b64:
         return
     payload = {

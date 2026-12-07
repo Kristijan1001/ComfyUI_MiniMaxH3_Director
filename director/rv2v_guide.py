@@ -477,6 +477,99 @@ def outfit_reference_from_frame(frame):
         img = img / 255.0
     return img.clamp(0.0, 1.0), f"{int(img.shape[2])}x{int(img.shape[1])}, as is"
 
+# ── Head swap: fill "Facial details of <Subject 1>:" like the official Head Swap workflow ──
+# That workflow describes the head picture with Qwen3-VL-4B (TextGenerate, instruction below)
+# and puts the description on the empty line under "Facial details of <Subject 1>:". When the
+# line is empty in the Director's head-swap prompt, the Director does the same; text already
+# written there is kept. The description is cached per picture on disk.
+FACE_DETAILS_MODEL_HINT = "qwen3-vl-4b"
+FACE_DETAILS_CLIP_TYPE = "ltxv"  # as in the official workflow's CLIPLoader
+FACE_DETAILS_INSTRUCTION = (
+    'Describe this face in a short comma-separated attribute list, in exactly this style: '
+    '"Male, oval face shape, average-sized head with strong jawline, light brown skin, dark eyes, '
+    'black tousled hair, silver hoop earring." Cover, in order: gender, head/face shape and proportions '
+    '(e.g. oval/round/square/heart-shaped, narrow/wide, jaw structure, whether the head reads as '
+    'small/average/large relative to the shoulders), skin tone, eye color, hair color and style, and any '
+    'distinctive features (facial hair, jewelry, makeup, glasses, etc.). Only output the description, '
+    'nothing else.'
+)
+_FACE_SLOT_RE = re.compile(r"(Facial details of <Subject 1>:[ \t]*\n)(\s*)(?=<Subject 2>)")
+
+
+def head_swap_face_slot_empty(prompt: str | None) -> bool:
+    m = _FACE_SLOT_RE.search(prompt or "")
+    return bool(m) and not m.group(2).strip()
+
+
+def fill_head_swap_face_details(prompt: str, details: str) -> str:
+    """Put ``details`` on the face-details line, laid out like the official workflow."""
+    details = " ".join(str(details or "").split())
+    if not details:
+        return prompt
+    return _FACE_SLOT_RE.sub(lambda m: m.group(1) + details + "\n\n", prompt, count=1)
+
+
+def describe_head_picture(picture) -> tuple[str | None, str]:
+    """Qwen3-VL-4B description of ``picture`` [1,H,W,3]. Returns (text or None, note)."""
+    import os
+
+    import comfy.model_management
+    import folder_paths
+    import nodes
+
+    cache_dir = os.path.join(folder_paths.get_output_directory(), "minimax_seg_cache", "face_details")
+    key = _image_key({"instruction": FACE_DETAILS_INSTRUCTION}, picture[:1, :, :, :3])
+    cache_path = os.path.join(cache_dir, f"{key}.txt")
+    if os.path.isfile(cache_path):
+        with open(cache_path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+        if text:
+            return text, f"face details (cached {key})"
+    clip_name = _find_model_file("text_encoders", FACE_DETAILS_MODEL_HINT)
+    if not clip_name:
+        return None, "face details skipped (Qwen3-VL-4B not found in models/text_encoders)"
+    from comfy_extras.nodes_textgen import TextGenerate
+
+    clip = nodes.CLIPLoader().load_clip(clip_name, FACE_DETAILS_CLIP_TYPE)[0]
+    try:
+        out = TextGenerate.execute(
+            clip=clip, prompt=FACE_DETAILS_INSTRUCTION, max_length=512,
+            sampling_mode={"sampling_mode": "on", "temperature": 0.7, "top_k": 64, "top_p": 0.95,
+                           "min_p": 0.05, "repetition_penalty": 1.05, "seed": 0, "presence_penalty": 0.0},
+            image=picture[:1, :, :, :3], thinking=True, use_default_template=True,
+        )
+        args = out.args if hasattr(out, "args") else out
+        text = " ".join(str(args[0] or "").split())
+    finally:
+        clip = None
+        comfy.model_management.unload_all_models()
+        comfy.model_management.soft_empty_cache()
+    if not text:
+        return None, "face details skipped (Qwen3-VL-4B returned nothing)"
+    os.makedirs(cache_dir, exist_ok=True)
+    with open(cache_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    log.info("head swap: face details from %s: %s", clip_name, text)
+    return text, f"face details by {os.path.basename(clip_name)}"
+
+
+def face_details_for_plan(plan, picture) -> tuple[str | None, str]:
+    """Face details for this run's head picture, made once per run."""
+    cached = getattr(plan, "_face_details", None)
+    if cached is not None:
+        return cached
+    try:
+        result = describe_head_picture(picture)
+    except Exception as exc:
+        log.exception("head swap: face details failed")
+        result = (None, f"face details failed ({exc.__class__.__name__}: {exc})")
+    try:
+        plan._face_details = result
+    except Exception:
+        pass
+    return result
+
+
 # Official MiniMax H3 Head Swap LoRA prompt (minimax_h3_head_swap_v1.0_r32), copied from the
 # author's workflow. It keeps the literal <Video 1> text: unlike body_swap, this LoRA was trained
 # with that wording while the source still goes in as a guide latent. The empty line after
@@ -579,10 +672,30 @@ def apply_source_guide(positive, latent: dict, vae, frames):
     guide_latent = vae.encode(clip)
 
     keyframes = list(positive[0][1].get("minimax_keyframes", []) or [])
-    keyframes.append({"resolved_frame_index": 0, "latent": guide_latent})
+    # Marked so a later pass (Refine upscale) can swap it for a guide at its own size.
+    keyframes.append({"resolved_frame_index": 0, "latent": guide_latent, "director_source_guide": True})
     positive = node_helpers.conditioning_set_values(positive, {"minimax_keyframes": keyframes})
     log.info(
         "rv2v guide mode: source clip anchored as guide latent (%d of %d frames, %dx%d).",
         n, frame_count, width, height,
     )
     return positive, n
+
+
+def reanchor_source_guide(positive, latent: dict, vae, frames):
+    """Replace the guide-mode source keyframe with one encoded at ``latent``'s size.
+
+    Refine upscale only stretches the first-pass guide latent to the new canvas; the
+    Head Swap workflow re-adds the source video as a guide at the upscaled size
+    instead. Returns (positive, frames anchored); 0 when ``positive`` had no
+    guide-mode keyframe (nothing to do)."""
+    import node_helpers
+
+    if frames is None or not positive:
+        return positive, 0
+    kfs = list(positive[0][1].get("minimax_keyframes", []) or [])
+    kept = [kf for kf in kfs if not (isinstance(kf, dict) and kf.get("director_source_guide"))]
+    if len(kept) == len(kfs):
+        return positive, 0
+    positive = node_helpers.conditioning_set_values(positive, {"minimax_keyframes": kept})
+    return apply_source_guide(positive, latent, vae, frames)

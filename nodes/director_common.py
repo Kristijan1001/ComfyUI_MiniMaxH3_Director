@@ -225,6 +225,16 @@ def director_perf_inputs() -> dict:
                 "tooltip": "无人响应时 N 秒后自动换新 seed 重跑，一直循环直到点「停止」；0 = 只提示不自动。",
             },
         ),
+        "auto_recover": (
+            "BOOLEAN",
+            {
+                "default": False,
+                "tooltip": (
+                    "崩溃后自动恢复：显卡/显存类错误或长时间无进度时自动重启 ComfyUI，"
+                    "重启后用同一个 seed 重新排队，已完成的片段从缓存读取，从出错的片段继续。最多 3 次。"
+                ),
+            },
+        ),
     }
 
 

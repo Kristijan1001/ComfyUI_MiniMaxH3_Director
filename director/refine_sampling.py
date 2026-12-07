@@ -352,6 +352,22 @@ def _resize_positive_to_canvas(
     return resized
 
 
+def _reanchor_guide(refine_positive, work: dict, vae, guide_frames, notes: list[str]):
+    """Guide mode (rv2v "Source as guide"): re-encode the source clip as the guide at the
+    refine canvas instead of keeping the stretched first-pass guide latent."""
+    if guide_frames is None:
+        return refine_positive
+    try:
+        from .rv2v_guide import reanchor_source_guide
+
+        refine_positive, n = reanchor_source_guide(refine_positive, work, vae, guide_frames)
+        if n:
+            notes.append(f"guide re-anchored ({n}f)")
+    except Exception as exc:
+        log.warning("Refine: re-anchoring the source guide failed (%s); keeping the resized guide.", exc)
+    return refine_positive
+
+
 def _as_video5d(tensor) -> torch.Tensor:
     if not torch.is_tensor(tensor):
         raise TypeError("expected a latent tensor")
@@ -881,6 +897,7 @@ def apply_segment_refine(
     prev_end_frame: int | None = None,
     prev_tail: torch.Tensor | None = None,
     shift_cache=None,
+    guide_frames: torch.Tensor | None = None,
 ) -> tuple[dict, str]:
     """Run optional refine/upscale second sample. Never raises — returns first-pass on failure.
 
@@ -941,6 +958,7 @@ def apply_segment_refine(
                     prev_end_frame=prev_end_frame,
                 )
                 note_parts.extend(extra)
+                refine_positive = _reanchor_guide(refine_positive, work, vae, guide_frames, note_parts)
                 last_ok = work
             else:
                 if on_phase:
@@ -983,6 +1001,7 @@ def apply_segment_refine(
                 refine_positive = _resize_positive_to_canvas(
                     refine_positive, src_hw, dst_hw, note_parts
                 )
+                refine_positive = _reanchor_guide(refine_positive, work, vae, guide_frames, note_parts)
                 if guide_pin > 0:
                     try:
                         refine_positive, pinned, work = _repin_after_upscale(

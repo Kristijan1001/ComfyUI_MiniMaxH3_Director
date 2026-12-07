@@ -1106,6 +1106,9 @@ def execute_director_plan_core(
             from .rv2v_guide import (
                 APP_SWAP_PROMPT,
                 KEEP_CLOTHES_PROMPT,
+                face_details_for_plan,
+                fill_head_swap_face_details,
+                head_swap_face_slot_empty,
                 is_head_swap_prompt,
                 outfit_edit_for_plan,
                 prepare_guide_ref,
@@ -1141,6 +1144,14 @@ def execute_director_plan_core(
                         ref_images = dict(ref_images)
                         ref_images[first_key] = edited
                     reports.append(f"Segment {ui_idx + 1}/{timeline_seg_total}: {first_key} {edit_note}")
+            if head_swap and ref_images and head_swap_face_slot_empty(positive_prompt):
+                # Official Head Swap workflow: Qwen3-VL-4B describes the head picture and the
+                # description goes on the empty "Facial details of <Subject 1>:" line.
+                details, face_note = face_details_for_plan(plan, ref_images[next(iter(ref_images))][:1])
+                if details:
+                    positive_prompt = fill_head_swap_face_details(positive_prompt, details)
+                    face_note = f"{face_note}: {details}"
+                reports.append(f"Segment {ui_idx + 1}/{timeline_seg_total}: {face_note}")
             if ref_images:
                 # Head swap sends the head photo unchanged (official workflow); body swap cuts out.
                 prepared = {}
@@ -1760,6 +1771,7 @@ def execute_director_plan_core(
                 prev_end_frame=prev_end_frame,
                 prev_tail=prev_tail,
                 shift_cache=shift_cache,
+                guide_frames=clip_frames if rv2v_guide else None,
             )
         elif hold_after_first:
             refine_note = (

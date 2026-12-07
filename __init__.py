@@ -70,4 +70,11 @@ try:
 except Exception as _director_routes_exc:
     _log.warning("MiniMax H3 Director HTTP routes failed to load: %s", _director_routes_exc)
 
+try:
+    from .director.recovery import start_background as _start_director_recovery
+
+    _start_director_recovery()
+except Exception as _director_recovery_exc:
+    _log.warning("MiniMax H3 Director auto-recover failed to start: %s", _director_recovery_exc)
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
