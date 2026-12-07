@@ -214,17 +214,10 @@ def reset_dynamic_vram_state() -> bool:
         import comfy_aimdo.model_vbar
 
         comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
-        # Also drop every pinned RAM copy (weights and patched weights), so the next
-        # segment rebuilds them like a fresh run does; it only re-reads from disk.
-        freed = 0
-        for model in dynamic:
-            try:
-                freed += int(model.partially_unload_ram(1e30) or 0)
-            except Exception as exc:
-                log.warning("MiniMax H3 Director: dropping pinned RAM of %s failed: %s",
-                            type(getattr(model, "model", None)).__name__, exc)
-        log.info("MiniMax H3 Director: dynamic VRAM reset between segments (%d models, %.0f MB pinned RAM dropped)",
-                 len(dynamic), freed / (1024 * 1024))
+        # Not dropping every pinned weight here (tried in d7776ad): re-reading the whole
+        # model from disk before every segment crashed long runs in
+        # hostbuf_file_reader_read and did not change the segment 4 result.
+        log.info("MiniMax H3 Director: dynamic VRAM reset between segments (%d models)", len(dynamic))
         return True
     except Exception as exc:
         log.warning("MiniMax H3 Director: dynamic VRAM reset between segments failed: %s", exc)
